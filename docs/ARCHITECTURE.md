@@ -44,10 +44,12 @@ problems stay visible.
 | `main.py` | `Dashboard`: the floating ● / ◼ window. It glues Tk and asyncio on one thread: every 10 ms Tk runs one asyncio iteration. |
 | `function/config.py` | All user settings: paths, hotkeys, capture thresholds. |
 | `function/livecaptions.py` | Find, start, and close the Live Captions window. Locates the `CaptionsScrollViewer` control whose `Name` is the caption text. |
-| `function/texthook.py` | Capture loop: poll the caption text, split it into sentences, save stable ones, replace improved versions, flush on exit. |
+| `function/texthook.py` | Capture loop: poll the caption text, pass each reading to the tracker, write its changes to the file, record snapshots, clean up on exit. |
+| `function/tracker.py` | `CaptionTracker`: the capture decisions, without I/O. Split each reading into sentences, save stable ones, replace improved versions, flush on exit. Returns `Append` / `Replace` actions. |
+| `function/snapshots.py` | Writes and reads the raw caption text of every poll (`snapshots/*.snapshots.jsonl`), stored as small edits of the previous reading. |
 | `function/dedup.py` | Sentence similarity and "better version" rules. Post-recording file cleanup in three passes. |
 | `function/transformation.py` | Spoken numbers to digits ("twenty twenty six" becomes 2026) for similarity comparison. |
-| `function/save.py` | Transcript file naming and line append/replace. |
+| `function/save.py` | Transcript and snapshot file naming, line formatting, append/replace. |
 | `function/hotkeys.py` | `HotkeyListener`: `RegisterHotKey` plus a dedicated message-loop thread. Parses `"win+alt+c"`. |
 | `function/winapi.py` | ctypes declarations for the Win32 calls used (hotkeys, message box, mutex). |
 | `function/applog.py` | Rotating log files and stdout/stderr capture under pythonw. |
@@ -77,6 +79,24 @@ that up on its next 10 ms tick.
    `Deduplicator.cleanup_file`. It merges adjacent near-duplicates, drops
    sentences that are prefixes or subsets of neighbours, and removes global
    duplicates.
+
+## Replay harness
+
+`scripts/replay.py` reads a snapshot file and feeds every recorded reading to
+a fresh `CaptionTracker`, the same class the recorder uses, then runs the same
+cleanup. The replayed transcript is identical to the one recorded live, so a
+change to the pipeline can be measured on real recordings: lines saved, lines
+removed by cleanup, suspected duplicates left, and the word error rate against
+a hand-corrected reference. `tests/fake_captions.py` simulates Live Captions
+(words appearing, late revisions, text scrolling away) for unit tests.
+
+```mermaid
+flowchart LR
+    LC[Live Captions text] -->|every poll| T[texthook.hook]
+    T --> CT[CaptionTracker] --> F[(transcript .txt)]
+    T --> S[(snapshots/*.jsonl)]
+    S --> R[scripts/replay.py] --> CT2[CaptionTracker] --> M[metrics, replayed transcript]
+```
 
 ## Installation layout
 

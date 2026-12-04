@@ -1,160 +1,49 @@
 '''
-Capture loop: turns the ever-changing Live Captions text into transcript lines.
+Capture loop: reads the ever-changing Live Captions text and writes the transcript.
 
-hook() polls the caption text every 250 ms and, for each poll:
-  1. split_into_sentences() cuts the text into sentences, protecting URLs,
-     e-mail addresses, domains and decimals such as 3.14
-  2. incomplete sentences (no final punctuation yet) are skipped
-  3. a sentence similar to one saved in the last few seconds replaces that
-     line if it is a better version (find_and_replace_similar)
-  4. otherwise it is appended once it has been seen STABLE_THRESHOLD times
-When stopped, the pending and trailing sentences are flushed and the file is
-cleaned by Deduplicator.cleanup_file. Thresholds live in config.py.
+hook() polls the caption text every 250 ms and hands each reading to a
+CaptionTracker (function.tracker), which decides which sentences to append
+and which earlier lines to replace. When stopped, the pending and trailing
+sentences are flushed and the file is cleaned by Deduplicator.cleanup_file.
+
+Every reading is also written to a snapshot file (function.snapshots), so the
+recording can be replayed offline with scripts/replay.py. Thresholds and the
+SAVE_CAPTION_SNAPSHOTS switch live in config.py.
 '''
 import asyncio
-from typing import Dict, Any
 import time
-from . import save
-from .save import save_replace_txt, save_txt
-import re
 
-from function import livecaptions
-from function.dedup import Deduplicator
-from function.config import MIN_LENGTH, SIMILARITY, STABLE_THRESHOLD, MAX_SAVED_SENTENCES
-
-last_full_text = ""
-deduper=Deduplicator()
+from function import config, livecaptions
+from function.save import save_replace_txt, save_txt, snapshot_path
+from function.snapshots import SnapshotWriter
+from function.tracker import (  # noqa: F401  (re-exported for callers and tests)
+    Action, Append, CaptionTracker, Replace, deduper,
+    find_and_replace_similar, is_incomplete_sentence, split_into_sentences,
+)
 
 
-current_sentences : dict[str, int] = {}  # {sentence: stable_count}
-
-
-def is_already_saved(sentence: str, threshold: float = 0.85) -> bool:
-    """check similarity"""
-    for (_,saved) in save.saved_captions:
-        if deduper.similarity_ratio(sentence, saved) >= threshold:
-            return True
-    return False
-
-
-def split_into_sentences(text: str)-> list[str]:
-    if not text:
-        return []
-    
-    # handle space
-    text = re.sub(r'\s+', ' ', text).strip()
-
-    # -- Add email / url protection here if needed --
-    placeholders: Dict[str, Any] = {}
-    def protect(pattern, repl_prefix):
-        nonlocal text
-        def replacer(m):
-            key = f"__{repl_prefix}{len(placeholders)}__"
-            placeholders[key] = m.group(0)
-            return key
-        text = re.sub(pattern, replacer, text)
-    
-    protect(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', 'EMAIL')
-    protect(r'https?://[^\s]+', 'URL')
-    protect(r'\b[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b', 'DOMAIN')  # economist.com 
-
-    # safe split, avoid splitting numbers like "3.14" or "2023.09.01" or "Ms. Menro"
-    # specialized for Chinese, the live captions usually use "，" to separate long sentences without punctuation, so we can split by "，" if the sentence is too long and contains "，"
-    chinese_punctuation = r'([，。！；？.;!?]+(?![0-9]))|((?<![A-Za-z0-9\w])\.(?![A-Za-z0-9]))'
-    # general_punctuation is for English and other language
-    general_punctuation = r'([。！？.;!?]+(?![0-9]))|((?<![A-Za-z0-9\w])\.(?![A-Za-z0-9]))'
-    
-
-    sentences = []
-    i = 0
-    current=""
-    
-
-    def ends_sentence(pattern: str, current: str, lookahead: str) -> bool:
-        # Include the next character so "(?![0-9])" can see it: otherwise "3." is
-        # split off before the "14" of "3.14" arrives. Ignore matches that are
-        # only in the lookahead character itself.
-        m = re.search(pattern, current + lookahead)
-        return m is not None and m.end() <= len(current)
-
-    while i < len(text):
-        current += text[i]
-        lookahead = text[i + 1:i + 2]
-        is_chinese = bool(re.search(r'[\u4e00-\u9fff]', current))
-        # -- for Chinese, split by punctuation --
-        if is_chinese:
-            if ends_sentence(chinese_punctuation, current, lookahead):
-                sentence = current.strip()
-                for k, v in placeholders.items():
-                    sentence = sentence.replace(k, v)
-                if deduper.is_substantial_sentence(sentence):
-                    sentences.append(sentence)
-                current = ""      
-        else:
-            # -- for non-Chinese, split by punctuation --
-            if ends_sentence(general_punctuation, current, lookahead):
-                sentence = current.strip()
-                for k, v in placeholders.items():
-                    sentence = sentence.replace(k, v)
-                if deduper.is_substantial_sentence(sentence):
-                    sentences.append(sentence)
-                current = ""
-        i += 1
-    
-    # handle last part
-    if current.strip():
-        sentence = current.strip()
-        if deduper.is_substantial_sentence(sentence):
-            sentences.append(sentence)
-    
-    return sentences
-
-def find_and_replace_similar(sentence: str, threshold: float = 0.85, max_time_diff: float = 3.0)-> tuple[None|int, bool]:
-    """
-    find similar sentence  
-    if found and the new sentence is better, replace it and return True,
-    otherwise return False
-    """
-    current_time = time.time()
-    # for short sentences, use higher threshold to avoid false positive
-    threshold = 0.92 if len(sentence) <= 20 else threshold  
-    for i, (saved_time, saved_text) in enumerate(save.saved_captions):
-        if deduper.similarity_ratio(sentence, saved_text) >= threshold:
-            # if in time window, consider replacing if it's a better version
-            if current_time - saved_time <= max_time_diff:
-                should_replace = deduper.is_better_version(sentence, saved_text)
-                return (i, should_replace)
-            else:
-                # if it's too old, consider it as a new sentence and don't replace
-                return (None, False)
-    return (None, False)
-
-def is_incomplete_sentence(s: str) -> bool:
-    s = s.strip()
-    if not s:
-        return True
-    
-    is_chinese = bool(re.search(r'[\u4e00-\u9fff]', s))
-    # --for Chinese lossely judging--
-    if is_chinese:
-        # allow '，' for Chinese, but not for non-Chinese
-        if s[-1] in ',，；;':
-            return False
-        
-        return True
-
-    #--for non-Chinese--
+async def apply_action(filename: str, action: Action) -> None:
+    if isinstance(action, Append):
+        await save_txt(filename, action.caption)
     else:
-        if s[-1] in '.。!?！？':
-            return False
-        # if the sentence doesn't end with punctuation, it's likely incomplete
-        if not re.search(r'[.。!?！？]', s):
-            return True
-        return False
+        await save_replace_txt(filename, action.old, action.new)
 
-def is_last_line_of_file(current_j: int, total_lines: int) -> bool:
-    """if the sentence is in the last 3 lines of the file, consider it as important and keep it"""
-    return current_j >= total_lines - 3   
+
+def open_snapshots(filename: str) -> SnapshotWriter | None:
+    if not config.SAVE_CAPTION_SNAPSHOTS:
+        return None
+    path = snapshot_path(filename)
+    try:
+        writer = SnapshotWriter(path, time.time(),
+                                transcript=filename,
+                                stable_threshold=config.STABLE_THRESHOLD,
+                                similarity=config.SIMILARITY)
+    except OSError as e:
+        print(f"Could not create snapshot file {path}: {e}")
+        return None
+    print(f"Saving caption snapshots to {path}")
+    return writer
+
 
 def lc_detect() -> bool:
     found = livecaptions.is_running()
@@ -163,11 +52,8 @@ def lc_detect() -> bool:
 
 
 async def hook(filename, exit_event):
-    global last_full_text, current_sentences
-    seen_sentences = set()  # for quick lookup of already saved sentences
-    # start every recording from a clean slate
-    last_full_text = ""
-    current_sentences = {}
+    tracker = CaptionTracker()
+    snapshots: SnapshotWriter | None = None
 
     try:
         captions_window = livecaptions.find_window()
@@ -192,113 +78,45 @@ async def hook(filename, exit_event):
         print("CaptionsScrollViewer found.")
 
         print("Start capture...")
-        print(f"Settings: STABLE_THRESHOLD={STABLE_THRESHOLD}, MIN_LENGTH={MIN_LENGTH}, SIMILARITY={SIMILARITY}")
+        print(f"Settings: STABLE_THRESHOLD={config.STABLE_THRESHOLD}, SIMILARITY={config.SIMILARITY}")
+        snapshots = open_snapshots(filename)
 
         while not exit_event.is_set():
             current_text = captions_scrollviewer.Name.strip()
+            now = time.time()
+
+            if snapshots is not None:
+                try:
+                    snapshots.record(now, current_text)
+                except Exception as e:  # never let the snapshot file end a recording
+                    print(f"Snapshot recording stopped: {e}")
+                    snapshots.close()
+                    snapshots = None
 
             if not current_text:
-                await asyncio.sleep(0.5)  
+                await asyncio.sleep(0.5)
                 continue
 
-            sentences = split_into_sentences(current_text)
+            for action in tracker.poll(current_text, now):
+                await apply_action(filename, action)
 
-            current_frame_sentences = set(sentences)
-
-            new_current_sentences = {}
-            
-            for sentence in current_frame_sentences:
-                # filter incomplete sentence
-                if is_incomplete_sentence(sentence):
-                    continue
-
-                similar_index, should_replace = find_and_replace_similar(sentence)
-                
-                if similar_index is not None:
-                    if should_replace:
-                        old=save.saved_captions[similar_index]
-                        old_time,old_sentence = old
-                        save.saved_captions[similar_index] = (old_time, sentence)
-                        seen_sentences.discard(old_sentence)  # remove old sentence from seen set
-                        seen_sentences.add(sentence)  # add new sentence to seen set
-                        await save_replace_txt(filename,old,save.saved_captions[similar_index])
-                    continue
-                
-                if sentence in current_sentences:
-                    new_current_sentences[sentence] = current_sentences[sentence] + 1
-                else:
-                    new_current_sentences[sentence] = 1
-                
-                if new_current_sentences[sentence] >= STABLE_THRESHOLD:
-                    if not any(sentence == s for s in seen_sentences):
-                        print(f"[SAVE] {sentence}")
-                        seen_sentences.add(sentence)
-                        save.saved_captions.append((time.time(), sentence))
-                        await save_txt(filename, save.saved_captions[-1])
-                        
-                        # set a limit to remove sentences peridically
-                        # make same sentences which occurs after a kind of loop will be normally recorded
-                        if len(save.saved_captions) >= MAX_SAVED_SENTENCES:
-                            save.saved_captions.pop(0)  
-            
-            current_sentences = new_current_sentences
-                       
-            last_full_text = current_text
-
-            await asyncio.sleep(0.25) # Adjust the sleep time as needed
+            await asyncio.sleep(0.25)  # Adjust the sleep time as needed
 
     except Exception as e:
         print(f"Exceptions Caught: {e}")
         return False
 
-    finally:    
+    finally:
+        if snapshots is not None:
+            snapshots.close()
+
         # save the last sentences when exit
         try:
-            for sentence, _ in current_sentences.items():
-                if sentence not in seen_sentences:
-                    print(f"[SAVE ON EXIT] {sentence}")
-                    seen_sentences.add(sentence)
-                    save.saved_captions.append((time.time(), sentence))
-                    await save_txt(filename,save.saved_captions[-1])
-            
-            if last_full_text:
-                last_punct_match=None
-                last_two_punct_match = None
-                for m in re.finditer(r'[，。！？.;!?]+', last_full_text):
-                    last_two_punct_match =last_punct_match
-                    last_punct_match = m
-                if last_punct_match:
-                    trailing_text = last_full_text[last_punct_match.end():].strip()
-                else:
-                    trailing_text = last_full_text.strip()
-                
-                async def save_on_exit(text: str, label: str) -> None:
-                    if not text or text in seen_sentences:
-                        return
-                    # a more complete version of a recently saved line replaces it
-                    for i, (saved_time, saved_text) in enumerate(save.saved_captions):
-                        if (deduper.similarity_ratio(text, saved_text) >= SIMILARITY
-                                and deduper.is_better_version(text, saved_text)):
-                            old = save.saved_captions[i]
-                            save.saved_captions[i] = (saved_time, text)
-                            seen_sentences.discard(saved_text)
-                            seen_sentences.add(text)
-                            print(f"[REPLACE {label} ON EXIT] {text}")
-                            await save_replace_txt(filename, old, save.saved_captions[i])
-                            return
-                    if any(deduper.similarity_ratio(text, s) >= SIMILARITY for s in seen_sentences):
-                        return
-                    print(f"[SAVE {label} ON EXIT] {text}")
-                    seen_sentences.add(text)
-                    save.saved_captions.append((time.time(), text))
-                    await save_txt(filename, save.saved_captions[-1])
-
-                second_last_text = last_full_text[last_two_punct_match.end(): last_punct_match.start()+1].strip() if last_two_punct_match else ""
-                await save_on_exit(second_last_text, "SECOND LAST")
-                await save_on_exit(trailing_text, "TRAILING")
+            for action in tracker.finish(time.time()):
+                await apply_action(filename, action)
         except Exception as e:
             print(f"Error saving last sentences: {e}")
-        
+
         await asyncio.to_thread(deduper.cleanup_file, filename)
-        
+
         print("[EXIT] Done!")

@@ -83,6 +83,7 @@ Everything is in [`src/function/config.py`](src/function/config.py):
 | `HOTKEY_FEEDBACK_SOUND` | `True` | Beep when a hotkey is received |
 | `CLOSE_LIVE_CAPTIONS_ON_STOP` | `True` | Close the Live Captions window after saving |
 | `STABLE_THRESHOLD`, `SIMILARITY`, ... | | Caption de-duplication quality, see comments in the file |
+| `SAVE_CAPTION_SNAPSHOTS` | `True` | Also save the raw caption text of every poll to `snapshots\` in the save folder, for `scripts\replay.py` (roughly 1 MB per hour) |
 
 Run `install.cmd -Restart` after changing hotkeys. Other settings apply to the
 next recording.
@@ -126,11 +127,13 @@ replace earlier ones, and duplicates are cleaned up when you stop. See
 | `AutoStartLiveCaptions.py` | Recording worker started by the hotkey (this fork) |
 | `src/main.py` | The floating ● / ◼ dashboard (original, restructured) |
 | `src/function/config.py` | All settings |
-| `src/function/texthook.py`, `dedup.py`, `transformation.py`, `save.py` | Caption capture, de-duplication and saving (original, with fixes) |
+| `src/function/texthook.py`, `tracker.py`, `dedup.py`, `transformation.py`, `save.py` | Caption capture, de-duplication and saving (original, with fixes; `tracker.py` split out of `texthook.py`) |
+| `src/function/snapshots.py`, `scripts/replay.py` | Raw caption snapshots and the offline replay harness (this fork) |
 | `src/function/livecaptions.py`, `hotkeys.py`, `winapi.py`, `applog.py` | Live Captions control, hotkeys, Win32 calls, logging (this fork) |
 | `scripts/diagnose_live_captions.py` | Dumps the Live Captions UI tree for troubleshooting |
 | `tests/` | Unit tests (this fork) |
 | `docs/ARCHITECTURE.md` | Processes, modules and capture pipeline |
+| `docs/IMPROVEMENT_PLAN.md` | Findings and roadmap for transcript accuracy and performance |
 | `SaveLiveCaptionsWithLC.py`, `installer.iss`, `.github/workflows/` | The original project's `.exe` and installer packaging. Kept for reference, not maintained here |
 
 Not in Git (see `.gitignore`): `.venv/` (created by the installer) and `logs/`.
@@ -140,6 +143,18 @@ Not in Git (see `.gitignore`): `.venv/` (created by the installer) and `logs/`.
 ```powershell
 .venv\Scripts\python.exe -m unittest discover -s tests   # unit tests
 ```
+
+To measure a change to the capture pipeline, replay a real recording's
+snapshots through it, before and after the change:
+
+```powershell
+.venv\Scripts\python.exe scripts\replay.py "<save folder>\snapshots\<name>.snapshots.jsonl" --reference corrected.txt
+```
+
+It reports the lines saved and removed by cleanup, suspected duplicates left,
+and, with a hand-corrected `--reference` transcript, the word error rate.
+`--help` lists the options. The plan this serves is in
+[docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md).
 
 Git remotes: `origin` is this fork, `upstream` is the original project.
 To pull improvements from the original project:

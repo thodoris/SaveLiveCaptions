@@ -59,6 +59,21 @@ as described below. It is based on upstream commit `309ebae`
   current user, which OneDrive does not sync. The real folder is used even when
   it has been moved or redirected. `SAVE_DIR` accepts `~` and `%VARIABLES%`.
 
+## Measuring transcript quality
+
+- Each recording also saves the raw caption text of every poll to
+  `snapshots\<name>.snapshots.jsonl` in the save folder
+  (`SAVE_CAPTION_SNAPSHOTS`).
+- `scripts/replay.py` replays such a file through the capture pipeline offline
+  and reports lines saved, duplicates, and word error rate against a
+  hand-corrected transcript.
+- The capture decisions moved from `texthook.py` into `CaptionTracker`
+  (`function/tracker.py`), with no I/O, so that recording and replay share them.
+  The output is unchanged, except that sentences completed in the same poll
+  are now saved in spoken order (before, the order could vary between runs).
+- Findings and the roadmap for improving accuracy are in
+  [docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md).
+
 ## Code structure
 
 - New `function/livecaptions.py`, `hotkeys.py`, `winapi.py` and `applog.py`

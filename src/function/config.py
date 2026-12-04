@@ -79,3 +79,9 @@ MIN_LENGTH = 10
 # WHEN TEXTHOOKING the similarity threshold for considering two sentences as similar
 # default is 0.85, meaning sentences with similarity above 0.85 will be considered similar
 SIMILARITY = 0.85
+
+# Also save what Live Captions showed at every poll, to
+# <save folder>\snapshots\<transcript name>.snapshots.jsonl (roughly 1 MB per hour).
+# scripts/replay.py replays such a file through the capture pipeline, to measure
+# changes to it. The file holds the same text as the transcript.
+SAVE_CAPTION_SNAPSHOTS = True

@@ -1,0 +1,136 @@
+# Improvement plan: caption accuracy and performance
+
+Working notes for improving the transcripts this fork produces. Started on
+2026-12-05 from a review of the capture pipeline. Update the **Status** column
+and the log at the bottom as work lands, so the next session can continue.
+
+## Findings (review of 2026-12-05)
+
+### How capture works today
+
+`texthook.hook()` reads the whole Live Captions text (`CaptionsScrollViewer.Name`)
+every 250 ms, re-splits all of it into sentences, and appends a sentence once the
+*exact same string* has been seen in `STABLE_THRESHOLD` (3) consecutive polls.
+A similar sentence saved in the last 3 seconds is replaced in place if the new
+one is "better". On stop, `Deduplicator.cleanup_file` runs three passes to merge
+near-duplicates, drop fragments, and remove global duplicates.
+
+### Root cause of most accuracy loss
+
+Live Captions keeps rewriting the last one or two sentences for several seconds.
+Each rewrite is a new string, so it restarts the stability counter or, once
+stable for 750 ms, is saved as another line. Revisions that arrive after the
+3 s replace window are lost or duplicated. The cleanup at stop then has to guess
+which version to keep, and sometimes keeps a fragment.
+
+Evidence from `logs/recorder.log` (Sep to Nov 2026): 4,180 saves vs 170
+in-place replacements. The 2026-10-29 recording went from 907 lines to 667
+after cleanup (26% duplicates or fragments). Fragments such as `Today.` were saved
+as lines of their own. One recording ended on a COM "Catastrophic failure".
+
+### Smaller defects found
+
+- `save_replace_txt` finds the line to replace by substring (`HH:MM:SS in line and
+  old in line`) and rewrites the whole file on every replace.
+- A COM error while reading the caption text ends the recording instead of
+  re-finding the control.
+- `MIN_LENGTH` in `config.py` is never used.
+- `Deduplicator.is_substantial_sentence`: the filler-word filter (`but`, `so`,
+  `and` ...) only ever runs on text containing Chinese, never on English.
+- `find_and_replace_similar` returns the first saved sentence above the threshold,
+  not the most similar one.
+- A corrected word is never applied: when Live Captions turns "and to designers."
+  into "and two designers.", the two are >= 95% similar, so
+  `is_better_version` treats them as the same and keeps the first one. Only
+  continuations, extra numbers, or clearly longer versions win. (Found with the
+  replay harness; test `test_corrected_word_replaces_the_draft`.)
+- Sentences of one poll were iterated as a `set`, so their order depended on
+  Python's string hash seed. (Fixed with the replay harness: now spoken order.)
+
+### Performance (measured on synthetic text, 2026-12-05)
+
+Per poll, on the Tk thread: splitting a 3,600-character caption text takes
+~19 ms (the splitter runs a regex on a growing string for every character, so
+the cost grows with the square of the length); the similarity scan of 30
+sentences against 50 saved ones takes ~35 ms. The full work also runs when the
+caption text has not changed since the previous poll.
+
+### What a live recording showed (2026-12-05)
+
+A live check spoke the 8 sentences of `tests/fake_captions.py` with Windows
+text-to-speech into a freshly started Live Captions. The replayed transcript was
+identical to the live one. Result: 11 lines saved, 8 after cleanup, WER 14.5%
+after cleanup (33.3% before). The errors, and what they mean for the roadmap:
+
+- **Live Captions moves sentence boundaries afterwards.** It first showed
+  "... opens in March as planned." and later "... opens in March. As planned, we
+  hired ...", and moved "next" from "... twenty twenty six next." into "Next
+  marketing.". The pipeline had already saved the early split, so words appear
+  twice. Step 2 must therefore commit text from Live Captions' *latest* version
+  of a region, not sentence by sentence as first split.
+- **Temporary punctuation:** "grew by three point." showed a period for a moment
+  before "five" arrived. Waiting for following sentences (step 2) handles it.
+- **Warm-up loss:** Live Captions did not caption the first ~4 seconds of speech
+  after it was started ("Good morning everyone, thanks for joining"). The
+  pipeline cannot recover that. In the hotkey workflow, a short beep once
+  Live Captions shows its first text, or starting Live Captions at login,
+  would tell you when it is listening.
+
+### Constraint for any "second model"
+
+UI Automation exposes only Live Captions' final text: no confidence scores, no
+alternative hypotheses, no audio. A second model can therefore only correct the
+finished text (LLM) or transcribe the audio again (Whisper), not re-rank Live
+Captions' guesses.
+
+## Roadmap
+
+| # | Step | Status |
+| --- | --- | --- |
+| 1 | **Replay harness**: record raw caption snapshots during each recording; replay them offline through the pipeline; score against a hand-corrected reference (WER, duplicate lines). Every later step is measured with it. | Done (branch `improve/replay-harness`). Replay output verified identical to the live recorder on 5 simulated scenarios. |
+| 1a | Live check against real Live Captions (text-to-speech test audio). | Done 2026-12-05: replay identical to live, WER 14.5% |
+| 1b | Build an evaluation set: 3 to 5 recordings of 5 to 10 minutes (English and Greek, one with names and acronyms), with hand-corrected references in `eval/` (not committed if private). | To do |
+| 2 | **Commit sentences by position, not repetition**: split the text into a finished part and the changing tail; a sentence is final once two complete sentences follow it, or after a few seconds of silence. Anchor on the last committed sentence (fuzzy) so only new text is processed and the top of the buffer can scroll away. Timestamp = first seen. | To do |
+| 2b | Let the latest version of a sentence win when Live Captions corrects a word (see the corrected-word defect above), e.g. replace when the change is within the tail Live Captions is still revising. | To do |
+| 3 | Keep the transcript in memory and write the file in one go (no substring line matching); survive COM errors by re-finding the control; fix the smaller defects listed above. | To do |
+| 4 | Performance: skip unchanged polls; single-pass `re.finditer` splitter; `lru_cache` on `normalize_sentence`; `rapidfuzz` or `quick_ratio()` pre-filter; with step 2 only the tail is processed. | To do |
+| 5 | Glossary of names and acronyms with fuzzy replacement (no model). Feeds step 6 too. | To do |
+| 6 | **Optional LLM cleanup at stop** (off by default: sends text to an external API). Blocks of ~40 lines with ~10 previous corrected lines as context; fix misheard words, punctuation, fragments, duplicates; keep timestamps, never add content; JSON output per line id; keep the raw file as `_raw.txt`. Model `claude-opus-5-5` at low effort; compare `claude-haiku-5-5` on the eval set. Prompt caching for the glossary; Batch API if the result is not needed at once. Local alternative: Ollama (weaker in Greek). | To do |
+| 7 | Same correction during recording on a background thread, every N sentences. | Later |
+| 8 | Whisper (faster-whisper) as a second transcriber on recorded loopback audio, aligned by timestamp and reconciled by the LLM. Biggest gain for Greek, accents and names; needs audio capture and CPU/GPU time. | Later |
+
+## Replay harness: how to use it
+
+Each recording also writes `snapshots/<name>.snapshots.jsonl` next to the
+transcript (setting `SAVE_CAPTION_SNAPSHOTS` in `config.py`). To replay one:
+
+```powershell
+.venv\Scripts\python.exe scripts\replay.py "$env:USERPROFILE\Downloads\SaveLiveCaptions-Recordings\snapshots\<name>.snapshots.jsonl"
+```
+
+Options: `--reference corrected.txt` scores word error rate against a
+hand-corrected transcript; `--out result.txt` keeps the replayed transcript;
+`--no-cleanup` skips the cleanup passes; `--poll-interval 0.5` tries another
+poll rate; `--json metrics.json` saves the numbers for comparing runs. See
+`scripts/replay.py --help`.
+
+A reference transcript: copy the replayed transcript and correct it by hand
+while listening to the recording (or a careful reading of what was said).
+Timestamps are ignored when scoring; case, punctuation and number format
+("twenty six" / "26") do not count as errors.
+
+Known weaknesses are pinned as expected-failure tests in
+`tests/test_replay.py` (`test_late_revisions_replace_the_draft`,
+`test_corrected_word_replaces_the_draft`). When a step fixes one, remove its
+`@unittest.expectedFailure`.
+
+Baseline on the simulated meeting in `tests/fake_captions.py` (5 words/s,
+revisions 4 s after each sentence ends): 11 lines saved, 9 after cleanup,
+1 suspected duplicate left, WER 34.8% after cleanup (0% would be perfect).
+
+## Log
+
+- 2026-12-05: review, this plan, replay harness (step 1). Snapshots are on by
+  default from now on, so new recordings can go into the evaluation set (1b).
+  Live check the same day: replay identical to the live transcript; findings
+  under "What a live recording showed".
