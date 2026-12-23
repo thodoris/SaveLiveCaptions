@@ -181,9 +181,27 @@ the top of the script).
 gets 23.5% on the same captions, with 28 extra words. The transcript is exactly what Live
 Captions showed, so this is Live Captions' own error on fast, overlapping speech. Two
 speakers who say little lose about half of their words; the two main ones 17 to 20%.
-Most errors are missing words, which no correction of the text can bring back.
-That favours step 8 (Whisper on the audio) over step 6 (LLM cleanup) for meetings
-like this one. It is one stretch of one meeting, so treat it as an indication.
+Most errors are missing words. It is one stretch of one meeting, so treat it as an
+indication.
+
+### Whisper on the same five minutes
+
+faster-whisper 1.2.1 on the audio file, `int8`, 4 threads, i7-1185G7 without a
+usable graphics card (2026-12-23). "Fairer" orders the words by the time each was
+spoken and leaves out the 20 words that speakers broke off; `ami_check.py` lists whole
+turns one after another, which counts some overlapping speech as errors.
+
+| | WER (`ami_check.py`) | WER (fairer) | Time for 320 s of audio | Memory |
+| --- | --- | --- | --- | --- |
+| Live Captions | 20.7% | 18.6% | live | - |
+| Whisper `small.en` | 20.5% | 17.9% | 120 s | 0.7 GB |
+| Whisper `large-v3-turbo` | 19.5% | 16.2% | 288 s | 2.0 GB |
+
+The difference is within what chance can produce on so little speech (large model:
+0.9% fewer to 4.8% more words recognised than Live Captions, 95% range). 112 of the
+892 words are missed by all three, mostly short replies and overlapping speech. So
+Whisper alone is not worth its cost for English meetings like this one on this PC. Not tested:
+Greek, strong accents, names and acronyms.
 
 ## Log
 
