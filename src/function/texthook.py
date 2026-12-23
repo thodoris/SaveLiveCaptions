@@ -10,7 +10,9 @@ recording can be replayed offline with scripts/replay.py. The settings live in
 config.py.
 '''
 import asyncio
+import os
 import time
+import traceback
 
 from function import config, livecaptions
 from function.save import TranscriptFile, snapshot_path
@@ -35,12 +37,19 @@ def open_snapshots(filename: str) -> SnapshotWriter | None:
 async def save_final(transcript: TranscriptFile, tracker: CaptionTracker) -> None:
     '''Write the complete transcript; retry while another program locks the file.'''
     captions = tracker.captions(include_unfinished=True)
-    for attempt in range(5):
+    if not captions:
+        print("No captions were shown; nothing to save.")
+        return
+    name, extension = os.path.splitext(transcript.filename)
+    for attempt in range(6):
         if attempt:
             await asyncio.sleep(0.5)
+        if attempt == 5:  # still locked: better a second file than none
+            transcript = TranscriptFile(f"{name}_complete{extension}")
         try:
             transcript.write(captions)
-            print(f"Saved {len(captions)} lines ({tracker.rewrites} corrections followed, "
+            print(f"Saved {len(captions)} lines to {transcript.filename} "
+                  f"({tracker.rewrites} corrections followed, "
                   f"{tracker.restarts} restarts of the caption text).")
             return
         except OSError as e:
@@ -56,47 +65,64 @@ async def was_closed(hwnd: int) -> bool:
     return False
 
 
-async def hook(filename, exit_event) -> bool:
+async def hook(filename, exit_event) -> None:
     '''
-    Record until exit_event is set. Returns True if the recording ended because
-    Live Captions was closed; everything shown until then is saved.
+    Record until exit_event is set or Live Captions is closed, then save.
+
+    Reading the captions can fail while Live Captions is still open. The control
+    is then looked up again until it works. Live Captions keeps several minutes of
+    text, so a short interruption loses nothing.
     '''
     tracker = CaptionTracker()
     transcript = TranscriptFile(filename)
     saved_at = 0.0
     unsaved = False
-    hwnd = 0
     snapshots: SnapshotWriter | None = None
 
     try:
-        captions_window = livecaptions.find_window()
-        if captions_window is None:
-            print("Live Captions Not Found")
-            return True
-        hwnd = captions_window.NativeWindowHandle
+        hwnd = livecaptions.window_handle()
 
         # Live Captions only creates the text control once the first caption
         # appears, which can take a while if nobody is speaking yet.
         # Keep waiting until the user stops the recording.
         print("Waiting for the first caption...")
-        captions_scrollviewer = None
-        while captions_scrollviewer is None:
+        control = None
+        while control is None:
             if exit_event.is_set():
-                return False
-            if not captions_window.Exists(0):
+                return
+            if not hwnd or not user32.IsWindow(hwnd):
                 print("Live Captions was closed before the first caption.")
-                return True
-            captions_scrollviewer = livecaptions.find_captions_control(captions_window, timeout=0)
-            if captions_scrollviewer is None:
+                return
+            control = livecaptions.find_captions()
+            if control is None:
                 await asyncio.sleep(0.5)
-        print("CaptionsScrollViewer found.")
 
         print("Start capture...")
         snapshots = open_snapshots(filename)
+        failures = 0
+        failed_at = 0.0
 
         while not exit_event.is_set():
-            current_text = captions_scrollviewer.Name.strip()
+            try:
+                current_text = control.Name.strip()
+            except Exception as e:
+                if not failures:
+                    failed_at = time.time()
+                closed = not user32.IsWindow(hwnd) if failures else await was_closed(hwnd)
+                if closed:
+                    print("Live Captions was closed.")
+                    return
+                failures += 1
+                if failures == 1:
+                    print(f"Reading the captions failed; trying again: {e}")
+                control = livecaptions.find_captions(new_connection=failures > 1) or control
+                await asyncio.sleep(0.5)
+                continue
+
             now = time.time()
+            if failures:
+                print(f"Reading the captions works again after {now - failed_at:.1f} s.")
+                failures = 0
 
             if snapshots is not None:
                 try:
@@ -107,6 +133,8 @@ async def hook(filename, exit_event) -> bool:
                     snapshots = None
 
             if not current_text:
+                # Nothing shown, or a control that is no longer in use
+                control = livecaptions.find_captions() or control
                 await asyncio.sleep(0.5)
                 continue
 
@@ -121,14 +149,8 @@ async def hook(filename, exit_event) -> bool:
 
             await asyncio.sleep(0.25)  # Adjust the sleep time as needed
 
-        return False
-
-    except Exception as e:
-        if await was_closed(hwnd):
-            print("Live Captions was closed.")
-            return True
-        print(f"Exceptions Caught: {e}")
-        return False
+    except Exception:
+        print(f"The recording ended unexpectedly:\n{traceback.format_exc()}")
 
     finally:
         if snapshots is not None:

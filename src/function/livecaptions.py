@@ -62,6 +62,19 @@ def find_captions_control(window: auto.Control, timeout: float = 0.5) -> auto.Co
     return None
 
 
+def find_captions(new_connection: bool = False) -> auto.Control | None:
+    '''
+    Look up the caption text control from scratch, without waiting.
+    new_connection: also reconnect to Windows UI Automation first, for when
+    everything read through the old connection fails.
+    '''
+    if new_connection:
+        # uiautomation keeps one connection per process and has no public way to renew it
+        auto.uiautomation._AutomationClient._instance = None
+    window = find_window(timeout=0)
+    return find_captions_control(window, timeout=0) if window is not None else None
+
+
 def _wait_for_modifiers_released(timeout: float = 2.0) -> None:
     '''The user may still be holding Win/Alt from the hotkey; don't mix them into our keys.'''
     modifier_keys = (0x5B, 0x5C, 0x10, 0x11, 0x12)  # LWin, RWin, Shift, Ctrl, Alt

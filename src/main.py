@@ -16,6 +16,7 @@ import sys
 import threading
 import tkinter as tk
 import tkinter.messagebox as msgbox
+import traceback
 
 from function import config, livecaptions
 from function.hotkeys import HotkeyListener, format_hotkey
@@ -81,7 +82,10 @@ class Dashboard:
 
     async def _shutdown(self, close_captions: bool) -> None:
         if self.hook_task is not None:
-            await self.hook_task  # hook() saves the remaining sentences and cleans the file
+            try:
+                await self.hook_task  # hook() saves the transcript
+            except Exception:
+                traceback.print_exc()  # still close the dashboard
             self.hook_task = None
 
         if close_captions:
@@ -114,9 +118,9 @@ class Dashboard:
             self.stop_requested.clear()
             print(f"{format_hotkey(config.STOP_HOTKEY)} pressed.")
             self.stop_capture()
-        elif self.hook_task is not None and self.hook_task.done() and self.hook_task.result():
-            # The user closed Live Captions. If it was opened again since,
-            # that window is not ours to close.
+        elif self.hook_task is not None and self.hook_task.done():
+            # Not stopped here, so Live Captions was closed. If it was opened
+            # again since, that window is not ours to close.
             self.stop_capture(close_captions=False)
 
         # Run one iteration of the asyncio loop

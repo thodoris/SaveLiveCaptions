@@ -92,6 +92,13 @@ as described below. It is based on upstream commit `309ebae`
   `MAX_SAVED_SENTENCES`, `MIN_LENGTH`). The fixes to them listed above are
   therefore history.
 
+## Error recovery
+
+- A failed read of the caption text no longer ends the recording. The recorder
+  reconnects and continues; interruptions of a minute or two lose nothing.
+- If the transcript file is locked by another program when you stop, it is saved
+  as `<name>_complete.txt`.
+
 ## Performance
 
 - Captions are now really read every 0.25 s. Before, comparing sentences slowed

@@ -132,54 +132,89 @@ class TranscriptFileTest(unittest.TestCase):
 class HookTest(unittest.TestCase):
     '''The capture loop with a simulated Live Captions window.'''
 
-    def record(self, readings, folder, window_open=True):
-        class Control:
-            count = 0
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = os.path.join(folder.name, "t.txt")
+        self.connections: list[bool] = []
 
+    def record(self, readings, window_open=lambda: True, stop_at_end=True):
+        '''Run hook() over the readings; an exception among them is raised by that read.'''
+        remaining = list(readings)
+        exit_event = asyncio.Event()
+
+        class Control:
             @property
             def Name(self):
-                self.count += 1
-                if self.count >= len(readings):
+                reading = remaining.pop(0) if remaining else OSError("no more readings")
+                if not remaining and stop_at_end:
                     exit_event.set()
-                reading = readings[min(self.count, len(readings)) - 1]
                 if isinstance(reading, Exception):
                     raise reading
                 return reading
 
-        async def run():
-            window = mock.Mock(NativeWindowHandle=1234)
-            with mock.patch.object(texthook.livecaptions, "find_window", return_value=window), \
-                    mock.patch.object(texthook, "user32", mock.Mock(IsWindow=lambda hwnd: window_open)), \
-                    mock.patch.object(texthook.livecaptions, "find_captions_control", return_value=Control()), \
-                    mock.patch.object(texthook.config, "SAVE_INTERVAL", 0.0), redirect_stdout(StringIO()):
-                self.captions_closed = await texthook.hook(path, exit_event)
+        def find_captions(new_connection=False):
+            self.connections.append(new_connection)
+            return Control()
 
-        path = os.path.join(folder, "t.txt")
-        exit_event = asyncio.Event()
+        real_sleep = asyncio.sleep
+
+        async def run():
+            with mock.patch.object(texthook.livecaptions, "window_handle", return_value=1234), \
+                    mock.patch.object(texthook.livecaptions, "find_captions", find_captions), \
+                    mock.patch.object(texthook, "user32", mock.Mock(IsWindow=lambda hwnd: window_open())), \
+                    mock.patch.object(texthook.asyncio, "sleep", lambda seconds: real_sleep(0)), \
+                    mock.patch.object(texthook.config, "SAVE_INTERVAL", 0.0), \
+                    redirect_stdout(StringIO()) as log:
+                await asyncio.wait_for(texthook.hook(self.path, exit_event), 10)
+            self.log = log.getvalue()
+
         asyncio.run(run())
+        return self.saved(self.path)
+
+    def saved(self, path):
         with open(path, encoding="utf-8") as f:
             return [line[11:].rstrip("\n") for line in f]
 
     def test_corrections_and_last_words_are_saved(self):
-        with tempfile.TemporaryDirectory() as folder:
-            self.assertEqual(
-                self.record(["We hired to designers.", "We hired two designers. Thank you", "", "We hired two "
-                             "designers. Thank you all"], folder),
-                ["We hired two designers.", "Thank you all"])
-            self.assertTrue(os.path.exists(os.path.join(folder, "snapshots", "t.snapshots.jsonl")))
+        self.assertEqual(
+            self.record(["We hired to designers.", "We hired two designers. Thank you", "",
+                         "We hired two designers. Thank you all"]),
+            ["We hired two designers.", "Thank you all"])
+        self.assertTrue(os.path.exists(os.path.join(os.path.dirname(self.path), "snapshots", "t.snapshots.jsonl")))
 
-    def test_transcript_survives_a_read_error(self):
-        with tempfile.TemporaryDirectory() as folder:
-            self.assertEqual(self.record(["All good so far. And", OSError("Catastrophic failure")], folder),
-                             ["All good so far.", "And"])
-        self.assertFalse(self.captions_closed)
+    def test_recording_continues_after_read_errors(self):
+        error = OSError("Catastrophic failure")
+        self.assertEqual(
+            self.record(["All good so far. And", error, error, error, "All good so far. And it goes on.",
+                         error, "All good so far. And it goes on. Thanks."]),
+            ["All good so far.", "And it goes on.", "Thanks."])
+        # first look the control up again, then also renew the connection
+        self.assertEqual(self.connections, [False, False, True, True, False])
+        self.assertEqual(self.log.count("works again"), 2)
+
+    def test_stopping_while_reads_fail_saves_what_was_shown(self):
+        error = OSError("Catastrophic failure")
+        self.assertEqual(self.record(["All good so far. And", error, error]), ["All good so far.", "And"])
 
     def test_closing_live_captions_ends_the_recording_and_saves(self):
-        with tempfile.TemporaryDirectory() as folder:
-            self.assertEqual(self.record(["All good so far. And", OSError("COM error"), "", ""], folder,
-                                         window_open=False),
-                             ["All good so far.", "And"])
-        self.assertTrue(self.captions_closed)
+        closing = iter([True, True, False])  # still there when the first read fails
+        window_open = lambda: next(closing, False)  # noqa: E731
+        self.assertEqual(self.record(["All good so far. And"], window_open, stop_at_end=False),
+                         ["All good so far.", "And"])
+        self.assertIn("Live Captions was closed.", self.log)
+
+    def test_locked_transcript_is_saved_under_another_name(self):
+        real_open = open
+
+        def locked(path, *args, **kwargs):
+            if path == self.path:
+                raise PermissionError("in use")
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch("function.save.open", locked, create=True), self.assertRaises(FileNotFoundError):
+            self.record(["All good so far."])
+        self.assertEqual(self.saved(self.path.replace("t.txt", "t_complete.txt")), ["All good so far."])
 
 
 if __name__ == "__main__":

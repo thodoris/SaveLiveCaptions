@@ -96,6 +96,11 @@ next recording as soon as it has finished.
 5. Every `SAVE_INTERVAL` seconds, and when you stop, update the transcript file.
    The sentence still being spoken is only written when you stop.
 
+If reading the text fails while the Live Captions window is still there, the
+control is looked up again every half second, from the second failure on through a
+new UI Automation connection (`livecaptions.find_captions`). Live Captions keeps
+its last minutes of text, so short interruptions lose nothing.
+
 Sentences are never compared with each other, so something said twice is in the
 transcript twice. If a reading has nothing in common with the previous one (Live
 Captions was restarted), the old text is kept and the new text follows it.
