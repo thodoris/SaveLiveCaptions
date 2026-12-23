@@ -37,6 +37,7 @@ def open_snapshots(filename: str) -> SnapshotWriter | None:
         writer = SnapshotWriter(path, time.time(),
                                 transcript=filename,
                                 stable_threshold=config.STABLE_THRESHOLD,
+                                stable_seconds=config.STABLE_SECONDS,
                                 similarity=config.SIMILARITY)
     except OSError as e:
         print(f"Could not create snapshot file {path}: {e}")
@@ -78,7 +79,8 @@ async def hook(filename, exit_event):
         print("CaptionsScrollViewer found.")
 
         print("Start capture...")
-        print(f"Settings: STABLE_THRESHOLD={config.STABLE_THRESHOLD}, SIMILARITY={config.SIMILARITY}")
+        print(f"Settings: STABLE_THRESHOLD={config.STABLE_THRESHOLD}, "
+              f"STABLE_SECONDS={config.STABLE_SECONDS}, SIMILARITY={config.SIMILARITY}")
         snapshots = open_snapshots(filename)
 
         while not exit_event.is_set():

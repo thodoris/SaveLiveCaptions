@@ -1,5 +1,6 @@
 """Unit tests for sentence de-duplication (function.dedup)."""
 import os
+import random
 import sys
 import tempfile
 import unittest
@@ -33,6 +34,20 @@ class BetterVersionTest(unittest.TestCase):
         self.assertFalse(self.d.is_continuation("The weather is lasting.", "The weather is last."))
         self.assertFalse(self.d.is_continuation("Revenue grew.", "Revenue grew by five percent."))
         self.assertFalse(self.d.is_better_version("Hello there.", "Hello there."))
+
+
+class IsSimilarTest(unittest.TestCase):
+    def test_same_decision_as_similarity_ratio(self):
+        d = Deduplicator()
+        rng = random.Random(3)
+        words = "we hired twenty two engineers, and too designers. in March 2026".split()
+        sentences = ["", "a", "Listen.", "Silent."]
+        sentences += [" ".join(rng.choices(words, k=rng.randint(1, 12))) for _ in range(60)]
+        for a in sentences:
+            for b in sentences:
+                for threshold in (0.85, 0.92, 0.95):
+                    self.assertEqual(d.is_similar(a, b, threshold),
+                                     d.similarity_ratio(a, b) >= threshold, (a, b, threshold))
 
 
 class CleanupFileTest(unittest.TestCase):

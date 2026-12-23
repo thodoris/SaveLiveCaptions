@@ -55,6 +55,16 @@ the cost grows with the square of the length); the similarity scan of 30
 sentences against 50 saved ones takes ~35 ms. The full work also runs when the
 caption text has not changed since the previous poll.
 
+Fixed on 2026-12-23 (step 4). In real recordings of 75 to 84 minutes the effect
+was larger than estimated: polls came every 0.58 to 0.83 s instead of 0.25 s, and
+the cleanup at stop took about two minutes. Now a poll takes about 1 ms and the
+cleanup under 1 s.
+
+The slow polls had hidden a dependency: "seen in 3 polls" meant 1.2 to 1.7 s of
+real time. At a true 0.25 s it would mean 0.5 s, and replaying the two recordings
+at that rate saved 17 to 28% more lines and 3 to 5 times as many suspected duplicates.
+`STABLE_SECONDS` (1.5) now sets the minimum time explicitly.
+
 ### What a live recording showed (2026-12-05)
 
 A live check spoke the 8 sentences of `tests/fake_captions.py` with Windows
@@ -76,6 +86,18 @@ after cleanup (33.3% before). The errors, and what they mean for the roadmap:
   Live Captions shows its first text, or starting Live Captions at login,
   would tell you when it is listening.
 
+### Found on 2026-12-23
+
+- **A sentence said twice is saved once.** `find_and_replace_similar` skips a
+  sentence similar to any of the last 50 saved ones, `seen` skips exact repeats,
+  and cleanup pass 3 removes similar lines anywhere in the file. To fix with step 2.
+- **Windows 11 26300.10253** (LiveCaptions.exe 26100.9818) needs no changes. Its
+  "Audio source" menu can include the microphone; with system audio only, your
+  own voice in a call is not captioned.
+- **Quick Settings button:** opening Live Captions from it can be detected with
+  `SetWinEventHook` on the window class `LiveCaptionsDesktopWindow`. The registry
+  value `RunningState` is not reliable.
+
 ### Constraint for any "second model"
 
 UI Automation exposes only Live Captions' final text: no confidence scores, no
@@ -93,7 +115,7 @@ Captions' guesses.
 | 2 | **Commit sentences by position, not repetition**: split the text into a finished part and the changing tail; a sentence is final once two complete sentences follow it, or after a few seconds of silence. Anchor on the last committed sentence (fuzzy) so only new text is processed and the top of the buffer can scroll away. Timestamp = first seen. | To do |
 | 2b | Let the latest version of a sentence win when Live Captions corrects a word (see the corrected-word defect above), e.g. replace when the change is within the tail Live Captions is still revising. | To do |
 | 3 | Keep the transcript in memory and write the file in one go (no substring line matching); survive COM errors by re-finding the control; fix the smaller defects listed above. | To do |
-| 4 | Performance: skip unchanged polls; single-pass `re.finditer` splitter; `lru_cache` on `normalize_sentence`; `rapidfuzz` or `quick_ratio()` pre-filter; with step 2 only the tail is processed. | To do |
+| 4 | Performance: single-pass splitter, cached normalisation and comparisons, cheap upper limit before the full comparison. Adds `STABLE_SECONDS` so that faster polling does not save more drafts. | Done 2026-12-23 |
 | 5 | Glossary of names and acronyms with fuzzy replacement (no model). Feeds step 6 too. | To do |
 | 6 | **Optional LLM cleanup at stop** (off by default: sends text to an external API). Blocks of ~40 lines with ~10 previous corrected lines as context; fix misheard words, punctuation, fragments, duplicates; keep timestamps, never add content; JSON output per line id; keep the raw file as `_raw.txt`. Model `claude-opus-5-5` at low effort; compare `claude-haiku-5-5` on the eval set. Prompt caching for the glossary; Batch API if the result is not needed at once. Local alternative: Ollama (weaker in Greek). | To do |
 | 7 | Same correction during recording on a background thread, every N sentences. | Later |
@@ -134,3 +156,7 @@ revisions 4 s after each sentence ends): 11 lines saved, 9 after cleanup,
   default from now on, so new recordings can go into the evaluation set (1b).
   Live check the same day: replay identical to the live transcript; findings
   under "What a live recording showed".
+- 2026-12-23: performance (step 4), done before step 2. With the same polls and
+  without `STABLE_SECONDS`, the replayed transcripts of 2026-12-16 and 2026-12-18 are
+  identical to the ones recorded live. At 0.27 s polls with `STABLE_SECONDS` = 1.5
+  they have 653 and 737 lines (before: 651 and 742).

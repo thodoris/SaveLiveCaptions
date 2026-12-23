@@ -68,6 +68,10 @@ CLOSE_LIVE_CAPTIONS_ON_STOP = True
 # default is 3, meaning a sentence must be observed 3 times to be considered stable
 STABLE_THRESHOLD = 3
 
+# ... and for at least this many seconds. Live Captions keeps rewriting a sentence
+# for a moment after it appears; a lower value saves more unfinished drafts.
+STABLE_SECONDS = 1.5
+
 # The maximum number of saved sentences to keep in memory
 # default is 50
 MAX_SAVED_SENTENCES = 50

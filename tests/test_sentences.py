@@ -27,6 +27,14 @@ class SplitIntoSentencesTest(unittest.TestCase):
         sentences = split_into_sentences("This one is finished. And this one is still being spoken")
         self.assertEqual(sentences[-1], "And this one is still being spoken")
 
+    def test_chinese_commas_end_a_sentence(self):
+        self.assertEqual(split_into_sentences("今天天气很好，我们开会。Then we left, all of us."),
+                         ["今天天气很好，", "我们开会。", "Then we left, all of us."])
+
+    def test_punctuation_before_digits(self):
+        self.assertEqual(split_into_sentences("Version 2023.09.01 costs 1,000... 3 people paid!"),
+                         ["Version 2023.09.01 costs 1,000...", "3 people paid!"])
+
     def test_empty_input(self):
         self.assertEqual(split_into_sentences(""), [])
 

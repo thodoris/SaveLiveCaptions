@@ -74,6 +74,14 @@ as described below. It is based on upstream commit `309ebae`
 - Findings and the roadmap for improving accuracy are in
   [docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md).
 
+## Performance
+
+- Captions are now really read every 0.25 s. Before, comparing sentences slowed
+  this down to 0.6 to 0.8 s in long recordings.
+- Stopping a long recording takes about a second instead of about two minutes.
+- New setting `STABLE_SECONDS` (1.5): how long a sentence must stay unchanged
+  before it is saved. Slow polling used to cause this delay by accident.
+
 ## Code structure
 
 - New `function/livecaptions.py`, `hotkeys.py`, `winapi.py` and `applog.py`

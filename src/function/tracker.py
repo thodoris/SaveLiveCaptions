@@ -9,7 +9,8 @@ ones. For each reading (poll):
   2. incomplete sentences (no final punctuation yet) are skipped
   3. a sentence similar to one saved in the last few seconds replaces that
      line if it is a better version (find_and_replace_similar)
-  4. otherwise it is appended once it has been seen STABLE_THRESHOLD times
+  4. otherwise it is appended once it has been seen STABLE_THRESHOLD times in a
+     row, over at least STABLE_SECONDS
 finish() flushes the pending and trailing sentences when recording stops.
 Each call returns the Append / Replace actions to apply to the transcript.
 '''
@@ -17,7 +18,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict
 
-from function.config import MAX_SAVED_SENTENCES, SIMILARITY, STABLE_THRESHOLD
+from function.config import MAX_SAVED_SENTENCES, SIMILARITY, STABLE_SECONDS, STABLE_THRESHOLD
 from function.dedup import Deduplicator
 
 Caption = tuple[float, str]  # (time saved, sentence)
@@ -41,6 +42,15 @@ class Replace:
 Action = Append | Replace
 
 
+# Sentence ends. Numbers like "3.14" or "2023.09.01" must not be split.
+# Live Captions usually separates long Chinese sentences with "，", so commas
+# also end a sentence that contains Chinese characters.
+_CHINESE_END = re.compile(r'([，。！；？.;!?]+(?![0-9]))|((?<![A-Za-z0-9\w])\.(?![A-Za-z0-9]))')
+_GENERAL_END = re.compile(r'([。！？.;!?]+(?![0-9]))|((?<![A-Za-z0-9\w])\.(?![A-Za-z0-9]))')
+# Group 1: punctuation from either pattern; otherwise a Chinese character
+_SPLIT_CANDIDATE = re.compile(r'([，。！；？.;!?])|[一-鿿]')
+
+
 def split_into_sentences(text: str) -> list[str]:
     if not text:
         return []
@@ -62,52 +72,42 @@ def split_into_sentences(text: str) -> list[str]:
     protect(r'https?://[^\s]+', 'URL')
     protect(r'\b[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b', 'DOMAIN')  # economist.com
 
-    # safe split, avoid splitting numbers like "3.14" or "2023.09.01" or "Ms. Menro"
-    # specialized for Chinese, the live captions usually use "，" to separate long sentences without punctuation, so we can split by "，" if the sentence is too long and contains "，"
-    chinese_punctuation = r'([，。！；？.;!?]+(?![0-9]))|((?<![A-Za-z0-9\w])\.(?![A-Za-z0-9]))'
-    # general_punctuation is for English and other language
-    general_punctuation = r'([。！？.;!?]+(?![0-9]))|((?<![A-Za-z0-9\w])\.(?![A-Za-z0-9]))'
+    def restore(sentence: str) -> str:
+        for k, v in placeholders.items():
+            sentence = sentence.replace(k, v)
+        return sentence
 
     sentences = []
-    i = 0
-    current = ""
+    start = 0            # where the current sentence begins
+    is_chinese = False   # does the current sentence contain a Chinese character?
 
-    def ends_sentence(pattern: str, current: str, lookahead: str) -> bool:
+    # A sentence can only end at a punctuation mark, or at its first Chinese
+    # character (from there on, commas count too), so only look there.
+    for mark in _SPLIT_CANDIDATE.finditer(text):
+        if not mark.group(1):  # a Chinese character
+            if is_chinese:
+                continue
+            is_chinese = True
+
         # Include the next character so "(?![0-9])" can see it: otherwise "3." is
         # split off before the "14" of "3.14" arrives. Ignore matches that are
         # only in the lookahead character itself.
-        m = re.search(pattern, current + lookahead)
-        return m is not None and m.end() <= len(current)
+        end = mark.end()
+        pattern = _CHINESE_END if is_chinese else _GENERAL_END
+        m = pattern.search(text[start:end + 1])
+        if m is None or m.end() > end - start:
+            continue
 
-    while i < len(text):
-        current += text[i]
-        lookahead = text[i + 1:i + 2]
-        is_chinese = bool(re.search(r'[一-鿿]', current))
-        # -- for Chinese, split by punctuation --
-        if is_chinese:
-            if ends_sentence(chinese_punctuation, current, lookahead):
-                sentence = current.strip()
-                for k, v in placeholders.items():
-                    sentence = sentence.replace(k, v)
-                if deduper.is_substantial_sentence(sentence):
-                    sentences.append(sentence)
-                current = ""
-        else:
-            # -- for non-Chinese, split by punctuation --
-            if ends_sentence(general_punctuation, current, lookahead):
-                sentence = current.strip()
-                for k, v in placeholders.items():
-                    sentence = sentence.replace(k, v)
-                if deduper.is_substantial_sentence(sentence):
-                    sentences.append(sentence)
-                current = ""
-        i += 1
-
-    # handle last part
-    if current.strip():
-        sentence = current.strip()
+        sentence = restore(text[start:end].strip())
         if deduper.is_substantial_sentence(sentence):
             sentences.append(sentence)
+        start = end
+        is_chinese = False
+
+    # handle last part
+    sentence = text[start:].strip()
+    if sentence and deduper.is_substantial_sentence(sentence):
+        sentences.append(sentence)
 
     return sentences
 
@@ -146,7 +146,7 @@ def find_and_replace_similar(sentence: str, saved: list[Caption], now: float,
     # for short sentences, use higher threshold to avoid false positive
     threshold = 0.92 if len(sentence) <= 20 else threshold
     for i, (saved_time, saved_text) in enumerate(saved):
-        if deduper.similarity_ratio(sentence, saved_text) >= threshold:
+        if deduper.is_similar(sentence, saved_text, threshold):
             # if in time window, consider replacing if it's a better version
             if now - saved_time <= max_time_diff:
                 should_replace = deduper.is_better_version(sentence, saved_text)
@@ -163,7 +163,8 @@ class CaptionTracker:
     def __init__(self) -> None:
         self.saved: list[Caption] = []           # recently saved captions, oldest first
         self.seen: set[str] = set()              # every sentence saved so far
-        self.pending: dict[str, int] = {}        # {complete sentence: polls seen in a row}
+        # {complete sentence: (polls seen in a row, time first seen)}
+        self.pending: dict[str, tuple[int, float]] = {}
         self.last_full_text = ""
 
     def _append(self, sentence: str, now: float) -> Append:
@@ -183,7 +184,7 @@ class CaptionTracker:
     def poll(self, text: str, now: float) -> list[Action]:
         '''Process one non-empty reading of the caption text taken at time now.'''
         actions: list[Action] = []
-        pending: dict[str, int] = {}
+        pending: dict[str, tuple[int, float]] = {}
 
         # dict.fromkeys: each sentence once, in spoken order
         for sentence in dict.fromkeys(split_into_sentences(text)):
@@ -196,8 +197,11 @@ class CaptionTracker:
                     actions.append(self._replace(similar_index, sentence))
                 continue
 
-            pending[sentence] = self.pending.get(sentence, 0) + 1
-            if pending[sentence] >= STABLE_THRESHOLD and sentence not in self.seen:
+            count, first_seen = self.pending.get(sentence, (0, now))
+            count += 1
+            pending[sentence] = (count, first_seen)
+            if (count >= STABLE_THRESHOLD and now - first_seen >= STABLE_SECONDS
+                    and sentence not in self.seen):
                 print(f"[SAVE] {sentence}")
                 actions.append(self._append(sentence, now))
                 # forget old captions, so that a sentence repeated much later
@@ -245,11 +249,11 @@ class CaptionTracker:
             return None
         # a more complete version of a recently saved line replaces it
         for i, (_, saved_text) in enumerate(self.saved):
-            if (deduper.similarity_ratio(text, saved_text) >= SIMILARITY
+            if (deduper.is_similar(text, saved_text, SIMILARITY)
                     and deduper.is_better_version(text, saved_text)):
                 print(f"[REPLACE {label} ON EXIT] {text}")
                 return self._replace(i, text)
-        if any(deduper.similarity_ratio(text, s) >= SIMILARITY for s in self.seen):
+        if any(deduper.is_similar(text, s, SIMILARITY) for s in self.seen):
             return None
         print(f"[SAVE {label} ON EXIT] {text}")
         return self._append(text, now)

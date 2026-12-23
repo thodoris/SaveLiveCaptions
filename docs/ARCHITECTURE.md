@@ -73,8 +73,8 @@ that up on its next 10 ms tick.
    splitter protects URLs, e-mail addresses, domains and decimals such as `3.14`.
 3. Skip incomplete sentences. If a sentence is similar to one saved in the
    last few seconds and is a better version, replace that line in the file.
-4. Otherwise count how many consecutive polls the sentence has been seen. At
-   `STABLE_THRESHOLD`, append it.
+4. Otherwise append the sentence once it has been seen in `STABLE_THRESHOLD`
+   consecutive polls, over at least `STABLE_SECONDS`.
 5. On stop, flush the pending and trailing sentences, then run
    `Deduplicator.cleanup_file`. It merges adjacent near-duplicates, drops
    sentences that are prefixes or subsets of neighbours, and removes global

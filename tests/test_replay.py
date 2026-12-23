@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from fake_captions import MEETING, WORD_FIX, caption_stream  # noqa: E402
 from function import snapshots  # noqa: E402
+from function.config import STABLE_SECONDS  # noqa: E402
 from function.tracker import Append, CaptionTracker  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("replay", ROOT / "scripts" / "replay.py")
@@ -113,6 +114,19 @@ class ReplayTest(unittest.TestCase):
         sentences, _ = run_replay(caption_stream(CLEAN, unfinished_tail="so the plan is"))
         self.assertEqual(sentences, finals(CLEAN) + ["so the plan is"])
 
+    def test_quickly_corrected_word_is_saved_corrected(self):
+        # corrected before the draft has been stable for STABLE_SECONDS
+        sentences, _ = run_replay(caption_stream(MEETING, revise_after=1.0))
+        self.assertEqual(sentences, finals(MEETING))
+
+    def test_sentence_must_be_stable_for_a_minimum_time(self):
+        # the number of polls alone depends on how fast the computer polls
+        tracker = CaptionTracker()
+        text = "The new office opens in March."
+        with redirect_stdout(StringIO()):
+            saved_at = [i / 10 for i in range(40) if tracker.poll(text, i / 10)]
+        self.assertEqual(saved_at, [STABLE_SECONDS])
+
     # Known weaknesses, see docs/IMPROVEMENT_PLAN.md. Remove expectedFailure
     # once the pipeline handles them.
 
@@ -127,7 +141,7 @@ class ReplayTest(unittest.TestCase):
     def test_corrected_word_replaces_the_draft(self):
         # "and to designers." -> "and two designers." is >= 95% similar, so
         # is_better_version() treats it as the same sentence and keeps the draft
-        sentences, _ = run_replay(caption_stream(MEETING))
+        sentences, _ = run_replay(caption_stream(MEETING, revise_after=2.5))
         self.assertEqual(sentences, finals(MEETING))
 
     def test_resample_uses_latest_text(self):

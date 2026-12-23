@@ -156,7 +156,7 @@ def suspected_duplicates(lines: list[str], window: int = 3) -> list[tuple[str, s
             if not ca or not cb:
                 continue
             short, long_ = sorted((ca, cb), key=len)
-            if short in long_ or deduper.similarity_ratio(a, b) >= 0.85:
+            if short in long_ or deduper.is_similar(a, b, 0.85):
                 pairs.append((a, b))
     return pairs
 
