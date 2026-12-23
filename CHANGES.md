@@ -17,6 +17,11 @@ as described below. It is based on upstream commit `309ebae`
 - Both hotkeys can be changed in `src/function/config.py`. A system sound
   confirms each key press. A message box appears if a hotkey is already taken.
 
+- Optional: `RECORD_WITH_LIVE_CAPTIONS` starts a recording whenever Live Captions
+  is opened, for example with its Quick Settings button. Off by default.
+- Closing Live Captions during a recording saves it and ends the recorder. Before,
+  the ● / ◼ window stayed open although nothing was recorded any more.
+
 ## Installation
 
 - `install.cmd` / `scripts/install.ps1`: creates `.venv`, installs

@@ -68,7 +68,7 @@ class Dashboard:
         print(f"Recording captions to {filename}")
         self.hook_task = self.loop.create_task(hook(filename, self.exit_event))
 
-    def stop_capture(self) -> None:
+    def stop_capture(self, close_captions: bool = config.CLOSE_LIVE_CAPTIONS_ON_STOP) -> None:
         '''Stop recording, save, and close the dashboard. Safe to call twice.'''
         if self.stopping:
             return
@@ -77,14 +77,14 @@ class Dashboard:
         self.exit_event.set()
         self.start_btn.config(state=tk.DISABLED)
         self.stop_btn.config(state=tk.DISABLED)
-        self.loop.create_task(self._shutdown())
+        self.loop.create_task(self._shutdown(close_captions))
 
-    async def _shutdown(self) -> None:
+    async def _shutdown(self, close_captions: bool) -> None:
         if self.hook_task is not None:
             await self.hook_task  # hook() saves the remaining sentences and cleans the file
             self.hook_task = None
 
-        if config.CLOSE_LIVE_CAPTIONS_ON_STOP:
+        if close_captions:
             livecaptions.close()
 
         self.destroyed = True
@@ -114,6 +114,10 @@ class Dashboard:
             self.stop_requested.clear()
             print(f"{format_hotkey(config.STOP_HOTKEY)} pressed.")
             self.stop_capture()
+        elif self.hook_task is not None and self.hook_task.done() and self.hook_task.result():
+            # The user closed Live Captions. If it was opened again since,
+            # that window is not ours to close.
+            self.stop_capture(close_captions=False)
 
         # Run one iteration of the asyncio loop
         self.loop.call_soon(self.loop.stop)

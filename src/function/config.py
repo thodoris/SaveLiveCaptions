@@ -57,6 +57,13 @@ STOP_HOTKEY = "win+alt+x"
 # so you can tell the key press reached the launcher.
 HOTKEY_FEEDBACK_SOUND = True
 
+# Start recording whenever Windows Live Captions is opened, for example with its
+# Quick Settings button, not only with START_HOTKEY. Closing Live Captions always
+# saves and ends the recording, whatever this is set to.
+# Every use of Live Captions is then recorded, however it was opened.
+# After changing this, restart the launcher: install.cmd -Restart
+RECORD_WITH_LIVE_CAPTIONS = False
+
 # Close the Windows Live Captions window when recording stops
 CLOSE_LIVE_CAPTIONS_ON_STOP = True
 

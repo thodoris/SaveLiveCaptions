@@ -99,9 +99,9 @@ after cleanup (33.3% before). The errors, and what they mean for the roadmap:
 - **Windows 11 26300.10253** (LiveCaptions.exe 26100.9818) needs no changes. Its
   "Audio source" menu can include the microphone; with system audio only, your
   own voice in a call is not captioned.
-- **Quick Settings button:** opening Live Captions from it can be detected with
-  `SetWinEventHook` on the window class `LiveCaptionsDesktopWindow`. The registry
-  value `RunningState` is not reliable.
+- **Quick Settings button:** opening Live Captions from it creates the window
+  `LiveCaptionsDesktopWindow`; closing it destroys the window. The registry value
+  `RunningState` is not reliable. Used by `RECORD_WITH_LIVE_CAPTIONS`.
 
 ### Constraint for any "second model"
 
@@ -119,7 +119,7 @@ Captions' guesses.
 | 1b | Build an evaluation set: 3 to 5 recordings of 5 to 10 minutes (English and Greek, one with names and acronyms), with hand-corrected references in `eval/` (not committed if private). | To do |
 | 2 | **Follow the text by position**: line each reading up with the previous one; lines dropped from the top are final, the rest always is Live Captions' latest version. Replaces the stability counter, the similarity rules and the cleanup at stop. Time = when the draft appeared. | Done 2026-12-23 |
 | 2b | Late corrections replace the draft, repeated sentences are kept. | Done 2026-12-23, follows from step 2 |
-| 3 | Survive COM errors by re-finding the control; after closing Live Captions, end the recording instead of leaving the ● / ◼ window open. (Writing the file without substring matching: done with step 2.) | To do |
+| 3 | Survive COM errors by re-finding the control. (Writing the file without substring matching: done with step 2.) | To do |
 | 4 | Performance: single-pass splitter, cached normalisation and comparisons, cheap upper limit before the full comparison. | Done 2026-12-23 |
 | 5 | Glossary of names and acronyms with fuzzy replacement (no model). Feeds step 6 too. | To do |
 | 6 | **Optional LLM cleanup at stop** (off by default: sends text to an external API). Blocks of ~40 lines with ~10 previous corrected lines as context; fix misheard words, punctuation, fragments, duplicates; keep timestamps, never add content; JSON output per line id; keep the raw file as `_raw.txt`. Model `claude-opus-5-5` at low effort; compare `claude-haiku-5-5` on the eval set. Prompt caching for the glossary; Batch API if the result is not needed at once. Local alternative: Ollama (weaker in Greek). | To do |
@@ -168,3 +168,5 @@ is what steps 5 to 8 and the evaluation set (1b) are for.
   `MAX_SAVED_SENTENCES`, `MIN_LENGTH` and `Deduplicator.cleanup_file` are gone.
   Checked against a transcript stitched from settled text only (identical), and in
   a live text-to-speech test with a repeated sentence (WER 0%).
+- 2026-12-23: `RECORD_WITH_LIVE_CAPTIONS`, and closing Live Captions ends the
+  recording. Checked with the real Quick Settings button.

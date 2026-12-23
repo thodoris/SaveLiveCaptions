@@ -18,6 +18,8 @@ flowchart LR
         LH[HotkeyListener thread<br/>START_HOTKEY]
     end
     LH -->|spawns pythonw| W
+    LT[CaptionsTrigger thread<br/>optional] -->|spawns pythonw --attach| W
+    LT -.looks for the window.-> LC
     subgraph W[AutoStartLiveCaptions.py - one per recording]
         direction TB
         S[livecaptions.start] --> D[main.Dashboard<br/>Tk + asyncio]
@@ -51,6 +53,7 @@ problems stay visible.
 | `function/transformation.py` | Spoken numbers to digits ("twenty twenty six" becomes 2026) for similarity comparison. |
 | `function/save.py` | Transcript and snapshot file naming, line formatting, `TranscriptFile` (rewrites only the changed end of the file). |
 | `function/hotkeys.py` | `HotkeyListener`: `RegisterHotKey` plus a dedicated message-loop thread. Parses `"win+alt+c"`. |
+| `function/trigger.py` | `CaptionsTrigger`: starts a recording when the user opens Live Captions (`RECORD_WITH_LIVE_CAPTIONS`). |
 | `function/winapi.py` | ctypes declarations for the Win32 calls used (hotkeys, message box, mutex). |
 | `function/applog.py` | Rotating log files and stdout/stderr capture under pythonw. |
 
@@ -63,6 +66,19 @@ the same queue and discards thread messages it does not know, so the stop
 hotkey never fired. `HotkeyListener` owns a thread whose only job is a
 `GetMessage` loop. Its callback sets a `threading.Event`, and the Tk loop picks
 that up on its next 10 ms tick.
+
+## Starting and ending with Live Captions
+
+With `RECORD_WITH_LIVE_CAPTIONS`, the launcher looks for the Live Captions window
+twice a second and starts a recorder for each new window. It skips a window that
+was open before the launcher started, and the one a recorder opens itself after
+the start hotkey. The recorder gets `--attach`, so it never opens Live Captions
+again if you have closed it in the meantime.
+
+A recorder always ends when Live Captions is closed: reading the caption text
+fails, the window is gone, and `hook()` saves what was shown last. If Live
+Captions is reopened while that recorder is still saving, the launcher starts the
+next recording as soon as it has finished.
 
 ## Capture pipeline
 

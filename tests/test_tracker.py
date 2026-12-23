@@ -132,7 +132,7 @@ class TranscriptFileTest(unittest.TestCase):
 class HookTest(unittest.TestCase):
     '''The capture loop with a simulated Live Captions window.'''
 
-    def record(self, readings, folder):
+    def record(self, readings, folder, window_open=True):
         class Control:
             count = 0
 
@@ -147,10 +147,12 @@ class HookTest(unittest.TestCase):
                 return reading
 
         async def run():
-            with mock.patch.object(texthook.livecaptions, "find_window"), \
+            window = mock.Mock(NativeWindowHandle=1234)
+            with mock.patch.object(texthook.livecaptions, "find_window", return_value=window), \
+                    mock.patch.object(texthook, "user32", mock.Mock(IsWindow=lambda hwnd: window_open)), \
                     mock.patch.object(texthook.livecaptions, "find_captions_control", return_value=Control()), \
                     mock.patch.object(texthook.config, "SAVE_INTERVAL", 0.0), redirect_stdout(StringIO()):
-                await texthook.hook(path, exit_event)
+                self.captions_closed = await texthook.hook(path, exit_event)
 
         path = os.path.join(folder, "t.txt")
         exit_event = asyncio.Event()
@@ -170,6 +172,14 @@ class HookTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(self.record(["All good so far. And", OSError("Catastrophic failure")], folder),
                              ["All good so far.", "And"])
+        self.assertFalse(self.captions_closed)
+
+    def test_closing_live_captions_ends_the_recording_and_saves(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.record(["All good so far. And", OSError("COM error"), "", ""], folder,
+                                         window_open=False),
+                             ["All good so far.", "And"])
+        self.assertTrue(self.captions_closed)
 
 
 if __name__ == "__main__":

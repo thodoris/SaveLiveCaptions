@@ -35,6 +35,11 @@ def find_window(timeout: float = 0.5) -> auto.Control | None:
     return None
 
 
+def window_handle() -> int:
+    '''Handle of the Live Captions window, or 0. Much cheaper than find_window().'''
+    return user32.FindWindowW(WINDOW_CLASS, None) or 0
+
+
 def is_running() -> bool:
     return find_window() is not None
 

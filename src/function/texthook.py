@@ -16,6 +16,7 @@ from function import config, livecaptions
 from function.save import TranscriptFile, snapshot_path
 from function.snapshots import SnapshotWriter
 from function.tracker import CaptionTracker
+from function.winapi import user32
 
 
 def open_snapshots(filename: str) -> SnapshotWriter | None:
@@ -46,18 +47,33 @@ async def save_final(transcript: TranscriptFile, tracker: CaptionTracker) -> Non
             print(f"Could not save the transcript: {e}")
 
 
-async def hook(filename, exit_event):
+async def was_closed(hwnd: int) -> bool:
+    '''After a failed read: was the Live Captions window closed? It may take a moment to go.'''
+    for _ in range(5):
+        if not user32.IsWindow(hwnd):
+            return True
+        await asyncio.sleep(0.2)
+    return False
+
+
+async def hook(filename, exit_event) -> bool:
+    '''
+    Record until exit_event is set. Returns True if the recording ended because
+    Live Captions was closed; everything shown until then is saved.
+    '''
     tracker = CaptionTracker()
     transcript = TranscriptFile(filename)
     saved_at = 0.0
     unsaved = False
+    hwnd = 0
     snapshots: SnapshotWriter | None = None
 
     try:
         captions_window = livecaptions.find_window()
         if captions_window is None:
             print("Live Captions Not Found")
-            return False
+            return True
+        hwnd = captions_window.NativeWindowHandle
 
         # Live Captions only creates the text control once the first caption
         # appears, which can take a while if nobody is speaking yet.
@@ -68,8 +84,8 @@ async def hook(filename, exit_event):
             if exit_event.is_set():
                 return False
             if not captions_window.Exists(0):
-                print("ERROR: Live Captions window was closed.")
-                return False
+                print("Live Captions was closed before the first caption.")
+                return True
             captions_scrollviewer = livecaptions.find_captions_control(captions_window, timeout=0)
             if captions_scrollviewer is None:
                 await asyncio.sleep(0.5)
@@ -105,7 +121,12 @@ async def hook(filename, exit_event):
 
             await asyncio.sleep(0.25)  # Adjust the sleep time as needed
 
+        return False
+
     except Exception as e:
+        if await was_closed(hwnd):
+            print("Live Captions was closed.")
+            return True
         print(f"Exceptions Caught: {e}")
         return False
 

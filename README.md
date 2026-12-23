@@ -59,6 +59,19 @@ in your user folder. Downloads is used because OneDrive does not sync it, unlike
 Live Captions transcribes whatever your PC plays. To include what *you* say,
 enable **Include microphone audio** in the Live Captions settings (gear icon).
 
+### Recording with the Live Captions button
+
+Windows 11 has a **Live captions** button in Quick Settings (`Win+A`). To record
+with it, set `RECORD_WITH_LIVE_CAPTIONS = True` in `src\function\config.py` and
+run `install.cmd -Restart`. Then:
+
+- opening Live Captions, with the button or any other way, starts a recording;
+- closing it saves the transcript and ends the recording.
+
+**Every use of Live Captions is then recorded**, which is why this is off by
+default. The hotkeys keep working. Closing Live Captions also saves and ends a
+recording that was started with the hotkey, whatever this is set to.
+
 ### Managing the service
 
 ```powershell
@@ -81,11 +94,12 @@ Everything is in [`src/function/config.py`](src/function/config.py):
 | `SAVE_DIR` | `Downloads\SaveLiveCaptions-Recordings` | Where transcripts go. `~` and `%VARIABLES%` are expanded, so paths can be relative to the current user. `""` = ask with a folder picker |
 | `START_HOTKEY` / `STOP_HOTKEY` | `win+alt+c` / `win+alt+x` | Modifiers `win alt ctrl shift` + a key `A-Z 0-9 F1-F24` |
 | `HOTKEY_FEEDBACK_SOUND` | `True` | Beep when a hotkey is received |
+| `RECORD_WITH_LIVE_CAPTIONS` | `False` | Also start recording whenever Live Captions is opened, e.g. with its Quick Settings button |
 | `CLOSE_LIVE_CAPTIONS_ON_STOP` | `True` | Close the Live Captions window after saving |
 | `SAVE_INTERVAL` | `2.0` | How often the transcript file is updated while recording, in seconds |
 | `SAVE_CAPTION_SNAPSHOTS` | `True` | Also save the raw caption text of every poll to `snapshots\` in the save folder, for `scripts\replay.py` (roughly 1 MB per hour) |
 
-Run `install.cmd -Restart` after changing hotkeys. Other settings apply to the
+Run `install.cmd -Restart` after changing hotkeys or `RECORD_WITH_LIVE_CAPTIONS`. Other settings apply to the
 next recording.
 
 ## Other ways to run it
