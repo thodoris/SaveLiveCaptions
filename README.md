@@ -170,13 +170,15 @@ line. See
 | `src/function/glossary.py`, `scripts/glossary.py` | Correction of names and acronyms, and suggestions for the list (this fork) |
 | `src/function/snapshots.py`, `scripts/replay.py` | Raw caption snapshots and the offline replay harness (this fork) |
 | `src/function/livecaptions.py`, `hotkeys.py`, `winapi.py`, `applog.py` | Live Captions control, hotkeys, Win32 calls, logging (this fork) |
+| `scripts/ami_check.py` | Measures accuracy on a real meeting from the AMI corpus (this fork) |
 | `scripts/diagnose_live_captions.py` | Dumps the Live Captions UI tree for troubleshooting |
 | `tests/` | Unit tests (this fork) |
 | `docs/ARCHITECTURE.md` | Processes, modules and capture pipeline |
 | `docs/IMPROVEMENT_PLAN.md` | Findings and roadmap for transcript accuracy and performance |
 | `SaveLiveCaptionsWithLC.py`, `installer.iss`, `.github/workflows/` | The original project's `.exe` and installer packaging. Kept for reference, not maintained here |
 
-Not in Git (see `.gitignore`): `.venv/` (created by the installer) and `logs/`.
+Not in Git (see `.gitignore`): `.venv/` (created by the installer), `logs/` and `eval/`
+(audio and transcripts for measuring accuracy).
 
 ## Development
 

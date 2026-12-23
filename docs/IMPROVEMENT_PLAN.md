@@ -4,7 +4,26 @@ Working notes for improving the transcripts this fork produces. Started on
 2026-12-05 from a review of the capture pipeline. Update the **Status** column
 and the log at the bottom as work lands, so the next session can continue.
 
+## Status on 2026-12-23
+
+Steps 1 to 5 are done, on the branch `improve/replay-harness` (pushed, not merged
+into `main`). Transcripts now contain exactly what Live Captions finally showed, plus the
+corrections of the glossary. What remains wrong is what Live Captions misheard or
+missed: 20.7% word errors on five minutes of a real meeting with four speakers.
+
+Next:
+
+1. **Record a normal meeting.** Error recovery and the glossary have been tested on
+   recorded data only. Look for wrong corrections in the transcript, and for
+   "Reading the captions failed" in `logs/recorder.log`.
+2. If that goes well, merge the branch into `main`.
+3. Correct parts of own recordings by hand for the evaluation set (1b). Decide on
+   steps 6 to 8 with it, not before.
+
 ## Findings (review of 2026-12-05)
+
+The defects in this review are fixed, except the warm-up loss: Live Captions misses
+the first seconds of speech after it was opened.
 
 ### How capture worked at that time
 
@@ -124,7 +143,7 @@ Captions' guesses.
 | 5 | **Glossary** of names and acronyms (`function/glossary.py`, no model). Acronyms only from listed forms; names also with a wrong letter. Feeds step 6 too. | Done 2026-12-23 |
 | 6 | **Optional LLM cleanup at stop** (off by default: sends text to an external API). Blocks of ~40 lines with ~10 previous corrected lines as context; fix misheard words, punctuation, fragments, duplicates; keep timestamps, never add content; JSON output per line id; keep the raw file as `_raw.txt`. Model `claude-opus-5-5` at low effort; compare `claude-haiku-5-5` on the eval set. Prompt caching for the glossary; Batch API if the result is not needed at once. Local alternative: Ollama (weaker in Greek). | To do |
 | 7 | Same correction during recording on a background thread, every N sentences. | Later |
-| 8 | Whisper (faster-whisper) as a second transcriber on recorded loopback audio, aligned by timestamp and reconciled by the LLM. Biggest gain for Greek, accents and names; needs audio capture and CPU/GPU time. | Later |
+| 8 | Whisper (faster-whisper) as a second transcriber on recorded loopback audio, aligned by timestamp and reconciled by the LLM. Needs audio capture and CPU/GPU time. | Tried offline 2026-12-23: little gain for English (see below). Greek, accents and names not tested |
 
 ## Replay harness: how to use it
 
