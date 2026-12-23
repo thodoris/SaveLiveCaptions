@@ -116,10 +116,10 @@ Captions' guesses.
 | --- | --- | --- |
 | 1 | **Replay harness**: record raw caption snapshots during each recording; replay them offline through the pipeline; score against a hand-corrected reference (WER, duplicate lines). Every later step is measured with it. | Done (branch `improve/replay-harness`). Replay output verified identical to the live recorder on 5 simulated scenarios. |
 | 1a | Live check against real Live Captions (text-to-speech test audio). | Done 2026-12-05: replay identical to live, WER 14.5% |
-| 1b | Build an evaluation set: 3 to 5 recordings of 5 to 10 minutes (English and Greek, one with names and acronyms), with hand-corrected references in `eval/` (not committed if private). | To do |
+| 1b | Build an evaluation set from **real recordings** (see "Test audio"): 3 to 5 of 5 to 10 minutes, one with names and acronyms, with corrected references in `eval/` (not committed if private). | To do |
 | 2 | **Follow the text by position**: line each reading up with the previous one; lines dropped from the top are final, the rest always is Live Captions' latest version. Replaces the stability counter, the similarity rules and the cleanup at stop. Time = when the draft appeared. | Done 2026-12-23 |
 | 2b | Late corrections replace the draft, repeated sentences are kept. | Done 2026-12-23, follows from step 2 |
-| 3 | Survive COM errors by re-finding the control. (Writing the file without substring matching: done with step 2.) | To do |
+| 3 | **Error recovery**: when reading the captions fails while Live Captions is open, look the control up again, then renew the UI Automation connection, until it works. A locked transcript is saved under a second name. | Done 2026-12-23 |
 | 4 | Performance: single-pass splitter, cached normalisation and comparisons, cheap upper limit before the full comparison. | Done 2026-12-23 |
 | 5 | Glossary of names and acronyms with fuzzy replacement (no model). Feeds step 6 too. | To do |
 | 6 | **Optional LLM cleanup at stop** (off by default: sends text to an external API). Blocks of ~40 lines with ~10 previous corrected lines as context; fix misheard words, punctuation, fragments, duplicates; keep timestamps, never add content; JSON output per line id; keep the raw file as `_raw.txt`. Model `claude-opus-5-5` at low effort; compare `claude-haiku-5-5` on the eval set. Prompt caching for the glossary; Batch API if the result is not needed at once. Local alternative: Ollama (weaker in Greek). | To do |
@@ -154,6 +154,37 @@ what Live Captions finally showed. Against that text, the two recordings of
 words before step 2, and none now. What Live Captions itself misheard remains, which
 is what steps 5 to 8 and the evaluation set (1b) are for.
 
+## Test audio
+
+Use recordings of real people, not text-to-speech. Synthetic speech is clean and
+scripted; the 0% word error rate it gave says nothing about real meetings. The
+text-to-speech checks in this document only show that the pieces work together.
+
+| Source | Good for | Access |
+| --- | --- | --- |
+| Own recordings (`snapshots/`) | Everything after Live Captions: following corrections, errors, speed. No audio needed. | Already there; private, never commit |
+| [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/download) | Live checks and word error rate on real English meetings: several speakers, hesitations, overlaps. Human transcripts. | CC BY 4.0. One meeting, headset mix: about 30 MB; transcripts of all meetings: 22 MB |
+| [Mozilla Common Voice](https://mozilladatacollective.com/) | Many voices and accents, other languages. Mostly single sentences read aloud, so not like a meeting. | Account and acceptance of the licence of each dataset; large packages (British English: 7 GB). Do not re-share |
+
+### Baseline on a real meeting
+
+`scripts/ami_check.py` plays part of an AMI meeting to Live Captions, records it
+with the app and scores it. It needs the audio and transcripts in `eval/ami` (see
+the top of the script).
+
+```powershell
+.venv\Scripts\python.exe scripts\ami_check.py ES2002a --start 720 --minutes 5
+```
+
+2026-12-23, meeting ES2002a, minutes 12 to 17 (four speakers, 892 words): **WER
+20.7%** (38 wrong, 136 missing, 11 extra). The version before the accuracy rework
+gets 23.5% on the same captions, with 28 extra words. The transcript is exactly what Live
+Captions showed, so this is Live Captions' own error on fast, overlapping speech. Two
+speakers who say little lose about half of their words; the two main ones 17 to 20%.
+Most errors are missing words, which no correction of the text can bring back.
+That favours step 8 (Whisper on the audio) over step 6 (LLM cleanup) for meetings
+like this one. It is one stretch of one meeting, so treat it as an indication.
+
 ## Log
 
 - 2026-12-05: review, this plan, replay harness (step 1). Snapshots are on by
@@ -170,3 +201,9 @@ is what steps 5 to 8 and the evaluation set (1b) are for.
   a live text-to-speech test with a repeated sentence (WER 0%).
 - 2026-12-23: `RECORD_WITH_LIVE_CAPTIONS`, and closing Live Captions ends the
   recording. Checked with the real Quick Settings button.
+- 2026-12-23: error recovery (step 3). Both real recordings were run through
+  `hook()` with about 150 random read failures of up to 15 s each, and with an
+  outage of 90 s: transcripts identical to the undisturbed ones. After an outage
+  of 10 minutes, the part that Live Captions had already dropped is missing (about
+  1,000 words). The recording of 2026-11-09 had stopped at its first failed read,
+  while the dashboard stayed open for five more minutes.

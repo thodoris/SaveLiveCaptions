@@ -14,3 +14,6 @@ RecordedCaptions/
 logs/
 *.log
 @AutomationLog.txt
+
+# Recordings and corpora for measuring accuracy (large or private)
+eval/
