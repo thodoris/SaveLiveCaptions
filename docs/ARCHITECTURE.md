@@ -25,7 +25,7 @@ flowchart LR
         WH[HotkeyListener thread<br/>STOP_HOTKEY] -.stop flag.-> D
     end
     H <-->|UI Automation| LC[Windows Live Captions]
-    H -->|append / replace lines| F[(Downloads/SaveLiveCaptions-Recordings/*.txt)]
+    H -->|append lines, rewrite the corrected end| F[(Downloads/SaveLiveCaptions-Recordings/*.txt)]
 ```
 
 | Process | Lifetime | Log |
@@ -44,12 +44,12 @@ problems stay visible.
 | `main.py` | `Dashboard`: the floating ● / ◼ window. It glues Tk and asyncio on one thread: every 10 ms Tk runs one asyncio iteration. |
 | `function/config.py` | All user settings: paths, hotkeys, capture thresholds. |
 | `function/livecaptions.py` | Find, start, and close the Live Captions window. Locates the `CaptionsScrollViewer` control whose `Name` is the caption text. |
-| `function/texthook.py` | Capture loop: poll the caption text, pass each reading to the tracker, write its changes to the file, record snapshots, clean up on exit. |
-| `function/tracker.py` | `CaptionTracker`: the capture decisions, without I/O. Split each reading into sentences, save stable ones, replace improved versions, flush on exit. Returns `Append` / `Replace` actions. |
+| `function/texthook.py` | Capture loop: poll the caption text, pass each reading to the tracker, update the transcript file, record snapshots. |
+| `function/tracker.py` | `CaptionTracker`: the transcript, without I/O. Follows the caption text by position and splits it into sentences. |
 | `function/snapshots.py` | Writes and reads the raw caption text of every poll (`snapshots/*.snapshots.jsonl`), stored as small edits of the previous reading. |
-| `function/dedup.py` | Sentence similarity and "better version" rules. Post-recording file cleanup in three passes. |
+| `function/dedup.py` | Sentence normalization and similarity, for scoring transcripts in `scripts/replay.py`. |
 | `function/transformation.py` | Spoken numbers to digits ("twenty twenty six" becomes 2026) for similarity comparison. |
-| `function/save.py` | Transcript and snapshot file naming, line formatting, append/replace. |
+| `function/save.py` | Transcript and snapshot file naming, line formatting, `TranscriptFile` (rewrites only the changed end of the file). |
 | `function/hotkeys.py` | `HotkeyListener`: `RegisterHotKey` plus a dedicated message-loop thread. Parses `"win+alt+c"`. |
 | `function/winapi.py` | ctypes declarations for the Win32 calls used (hotkeys, message box, mutex). |
 | `function/applog.py` | Rotating log files and stdout/stderr capture under pythonw. |
@@ -64,29 +64,32 @@ hotkey never fired. `HotkeyListener` owns a thread whose only job is a
 `GetMessage` loop. Its callback sets a `threading.Event`, and the Tk loop picks
 that up on its next 10 ms tick.
 
-## Capture pipeline (texthook)
+## Capture pipeline
 
 1. Wait until Live Captions creates `CaptionsScrollViewer`, which happens on the
    first caption. Waiting has no time limit: it ends when you press stop or
    close Live Captions.
-2. Every 250 ms, read the full caption text and split it into sentences. The
-   splitter protects URLs, e-mail addresses, domains and decimals such as `3.14`.
-3. Skip incomplete sentences. If a sentence is similar to one saved in the
-   last few seconds and is a better version, replace that line in the file.
-4. Otherwise append the sentence once it has been seen in `STABLE_THRESHOLD`
-   consecutive polls, over at least `STABLE_SECONDS`.
-5. On stop, flush the pending and trailing sentences, then run
-   `Deduplicator.cleanup_file`. It merges adjacent near-duplicates, drops
-   sentences that are prefixes or subsets of neighbours, and removes global
-   duplicates.
+2. Every 250 ms, read the full caption text (`texthook.hook`).
+3. Line it up with the previous reading (`tracker.align`). Live Captions appends
+   words, keeps rewriting the last few hundred characters, and drops whole lines
+   from the top. Dropped lines are final and move to the history. The rest is
+   replaced by the new reading, so every correction is followed.
+4. Split into sentences, line by line. The splitter protects URLs, e-mail
+   addresses, domains and decimals such as `3.14`. The time of a sentence is when
+   its first draft appeared.
+5. Every `SAVE_INTERVAL` seconds, and when you stop, update the transcript file.
+   The sentence still being spoken is only written when you stop.
+
+Sentences are never compared with each other, so something said twice is in the
+transcript twice. If a reading has nothing in common with the previous one (Live
+Captions was restarted), the old text is kept and the new text follows it.
 
 ## Replay harness
 
 `scripts/replay.py` reads a snapshot file and feeds every recorded reading to
-a fresh `CaptionTracker`, the same class the recorder uses, then runs the same
-cleanup. The replayed transcript is identical to the one recorded live, so a
-change to the pipeline can be measured on real recordings: lines saved, lines
-removed by cleanup, suspected duplicates left, and the word error rate against
+a fresh `CaptionTracker`, the same class the recorder uses. The replayed transcript is identical to the one recorded live, so a
+change to the pipeline can be measured on real recordings: lines,
+corrections followed, suspected duplicates, and the word error rate against
 a hand-corrected reference. `tests/fake_captions.py` simulates Live Captions
 (words appearing, late revisions, text scrolling away) for unit tests.
 

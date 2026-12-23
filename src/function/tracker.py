@@ -1,64 +1,56 @@
 '''
-Turns successive readings of the Live Captions text into transcript changes.
+Turns successive readings of the Live Captions text into a transcript.
 
-CaptionTracker holds the capture state and has no I/O and no UI Automation:
-texthook.hook() feeds it live readings, scripts/replay.py feeds it recorded
-ones. For each reading (poll):
-  1. split_into_sentences() cuts the text into sentences, protecting URLs,
-     e-mail addresses, domains and decimals such as 3.14
-  2. incomplete sentences (no final punctuation yet) are skipped
-  3. a sentence similar to one saved in the last few seconds replaces that
-     line if it is a better version (find_and_replace_similar)
-  4. otherwise it is appended once it has been seen STABLE_THRESHOLD times in a
-     row, over at least STABLE_SECONDS
-finish() flushes the pending and trailing sentences when recording stops.
-Each call returns the Append / Replace actions to apply to the transcript.
+CaptionTracker has no I/O and no UI Automation: texthook.hook() feeds it live
+readings, scripts/replay.py feeds it recorded ones.
+
+Live Captions shows one continuous text. It appends new words, keeps rewriting
+the last few hundred characters (corrected words, moved sentence ends), and
+drops the oldest lines from the top. The tracker mirrors that text by position:
+for each reading it works out what was dropped, what stayed, and what was
+rewritten. Dropped text is final and goes into the history; everything else is
+always Live Captions' latest version. So a late correction replaces the draft,
+and a sentence that was said twice is in the transcript twice, without ever
+having to guess whether two similar sentences are the same one.
 '''
 import re
-from dataclasses import dataclass
+from difflib import SequenceMatcher
+from functools import lru_cache
+from os.path import commonprefix
 from typing import Any, Dict
 
-from function.config import MAX_SAVED_SENTENCES, SIMILARITY, STABLE_SECONDS, STABLE_THRESHOLD
-from function.dedup import Deduplicator
+Caption = tuple[float, str]  # (time first shown, sentence)
 
-Caption = tuple[float, str]  # (time saved, sentence)
-
-deduper = Deduplicator()
-
-
-@dataclass(frozen=True)
-class Append:
-    '''Add a new line to the end of the transcript.'''
-    caption: Caption
+# Length of the start of the new text that is looked up in the previous one
+_PROBE = 16
+# More text than this is never rewritten at once: such a reading is a new text,
+# e.g. after Live Captions was restarted. (Seen in 160 minutes of recordings:
+# 595 characters at most.)
+_MAX_REWRITE = 1000
+# A text younger than this many seconds may be rewritten from its first word
+_YOUNG = 10.0
 
 
-@dataclass(frozen=True)
-class Replace:
-    '''Replace the line of an earlier caption with a better version.'''
-    old: Caption
-    new: Caption
+# ------------------------------------------------------------
+# Sentences
+# ------------------------------------------------------------
 
-
-Action = Append | Replace
-
-
-# Sentence ends. Numbers like "3.14" or "2023.09.01" must not be split.
-# Live Captions usually separates long Chinese sentences with "，", so commas
-# also end a sentence that contains Chinese characters.
-_CHINESE_END = re.compile(r'([，。！；？.;!?]+(?![0-9]))|((?<![A-Za-z0-9\w])\.(?![A-Za-z0-9]))')
-_GENERAL_END = re.compile(r'([。！？.;!?]+(?![0-9]))|((?<![A-Za-z0-9\w])\.(?![A-Za-z0-9]))')
+# Sentence ends. Numbers like "3.14" or "2023.09.01" and abbreviations like
+# "U.S." must not be split in the middle. Live Captions usually separates long
+# Chinese sentences with "，", so commas also end a sentence that contains
+# Chinese characters.
+_CHINESE_END = re.compile(r'[，。！；？.;!?]+(?![0-9])')
+_GENERAL_END = re.compile(r'[。！？.;!?]*[。！？]|[.;!?]+(?![0-9A-Za-z])')
 # Group 1: punctuation from either pattern; otherwise a Chinese character
 _SPLIT_CANDIDATE = re.compile(r'([，。！；？.;!?])|[一-鿿]')
 
 
-def split_into_sentences(text: str) -> list[str]:
-    if not text:
-        return []
-
+@lru_cache(maxsize=1024)
+def split_into_sentences(text: str) -> tuple[str, ...]:
     # handle space
     text = re.sub(r'\s+', ' ', text).strip()
 
-    # -- Add email / url protection here if needed --
+    # keep e-mail addresses, URLs and domains in one piece
     placeholders: Dict[str, Any] = {}
     def protect(pattern, repl_prefix):
         nonlocal text
@@ -72,12 +64,15 @@ def split_into_sentences(text: str) -> list[str]:
     protect(r'https?://[^\s]+', 'URL')
     protect(r'\b[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b', 'DOMAIN')  # economist.com
 
-    def restore(sentence: str) -> str:
-        for k, v in placeholders.items():
-            sentence = sentence.replace(k, v)
-        return sentence
+    sentences: list[str] = []
 
-    sentences = []
+    def add(sentence: str) -> None:
+        # newest first: an e-mail placeholder can be inside a later one
+        for k, v in reversed(placeholders.items()):
+            sentence = sentence.replace(k, v)
+        if any(ch.isalnum() for ch in sentence):  # not just "..."
+            sentences.append(sentence.strip())
+
     start = 0            # where the current sentence begins
     is_chinese = False   # does the current sentence contain a Chinese character?
 
@@ -89,7 +84,7 @@ def split_into_sentences(text: str) -> list[str]:
                 continue
             is_chinese = True
 
-        # Include the next character so "(?![0-9])" can see it: otherwise "3." is
+        # Include the next character so the pattern can see it: otherwise "3." is
         # split off before the "14" of "3.14" arrives. Ignore matches that are
         # only in the lookahead character itself.
         end = mark.end()
@@ -97,163 +92,107 @@ def split_into_sentences(text: str) -> list[str]:
         m = pattern.search(text[start:end + 1])
         if m is None or m.end() > end - start:
             continue
-
-        sentence = restore(text[start:end].strip())
-        if deduper.is_substantial_sentence(sentence):
-            sentences.append(sentence)
+        add(text[start:end])
         start = end
         is_chinese = False
 
-    # handle last part
-    sentence = text[start:].strip()
-    if sentence and deduper.is_substantial_sentence(sentence):
-        sentences.append(sentence)
-
-    return sentences
+    add(text[start:])  # not finished yet
+    return tuple(sentences)
 
 
 def is_incomplete_sentence(s: str) -> bool:
-    s = s.strip()
-    if not s:
-        return True
-
-    is_chinese = bool(re.search(r'[一-鿿]', s))
-    # --for Chinese lossely judging--
-    if is_chinese:
-        # allow '，' for Chinese, but not for non-Chinese
-        if s[-1] in ',，；;':
-            return False
-
-        return True
-
-    #--for non-Chinese--
-    else:
-        if s[-1] in '.。!?！？':
-            return False
-        # if the sentence doesn't end with punctuation, it's likely incomplete
-        if not re.search(r'[.。!?！？]', s):
-            return True
-        return False
+    '''True while the sentence has no final punctuation, so it is still being spoken.'''
+    return not s.strip().endswith(tuple('.;!?。！？；，'))
 
 
-def find_and_replace_similar(sentence: str, saved: list[Caption], now: float,
-                             threshold: float = 0.85, max_time_diff: float = 3.0) -> tuple[None | int, bool]:
-    """
-    Find a saved caption similar to sentence.
-    Returns (its index, whether sentence is a better version) if it was saved
-    within max_time_diff seconds, otherwise (None, False).
-    """
-    # for short sentences, use higher threshold to avoid false positive
-    threshold = 0.92 if len(sentence) <= 20 else threshold
-    for i, (saved_time, saved_text) in enumerate(saved):
-        if deduper.is_similar(sentence, saved_text, threshold):
-            # if in time window, consider replacing if it's a better version
-            if now - saved_time <= max_time_diff:
-                should_replace = deduper.is_better_version(sentence, saved_text)
-                return (i, should_replace)
-            else:
-                # if it's too old, consider it as a new sentence and don't replace
-                return (None, False)
-    return (None, False)
+# ------------------------------------------------------------
+# Tracking
+# ------------------------------------------------------------
+
+def align(previous: str, new: str) -> tuple[int, int]:
+    '''
+    Return (d, k): new starts with previous[d:d + k]. The first d characters of
+    previous were dropped from the top; what followed the k kept ones was rewritten.
+    '''
+    best = (0, len(commonprefix([previous, new])))
+    probe = new[:_PROBE]
+    drop = previous.find(probe, 1) if len(probe) == _PROBE else -1
+    while drop > 0:
+        # the same words can occur more than once: take the longest match
+        keep = len(commonprefix([previous[drop:], new]))
+        if keep > best[1]:
+            best = (drop, keep)
+        drop = previous.find(probe, drop + 1)
+    return best
 
 
 class CaptionTracker:
-    '''Capture state of one recording.'''
+    '''Transcript of one recording.'''
 
     def __init__(self) -> None:
-        self.saved: list[Caption] = []           # recently saved captions, oldest first
-        self.seen: set[str] = set()              # every sentence saved so far
-        # {complete sentence: (polls seen in a row, time first seen)}
-        self.pending: dict[str, tuple[int, float]] = {}
-        self.last_full_text = ""
+        self.history: list[Caption] = []  # final: no longer shown by Live Captions
+        self.text = ""                    # what Live Captions shows now
+        self._shown: list[float] = []     # when each character position of text was first filled
+        self.rewrites = 0                 # readings that changed text already shown
+        self.restarts = 0                 # readings that had nothing to do with the one before
 
-    def _append(self, sentence: str, now: float) -> Append:
-        self.seen.add(sentence)
-        caption = (now, sentence)
-        self.saved.append(caption)
-        return Append(caption)
+    def poll(self, text: str, now: float) -> bool:
+        '''Process one reading of the caption text. Returns whether anything changed.'''
+        text = text.strip()
+        # An empty reading says nothing: what was shown before stays valid
+        if not text or text == self.text:
+            return False
 
-    def _replace(self, index: int, sentence: str) -> Replace:
-        old = self.saved[index]
-        new = (old[0], sentence)
-        self.saved[index] = new
-        self.seen.discard(old[1])
-        self.seen.add(sentence)
-        return Replace(old, new)
+        drop, keep = align(self.text, text)
+        if self.text and not self._continues(text, drop, keep, now):
+            self.restarts += 1
+            drop, keep = len(self.text), 0
 
-    def poll(self, text: str, now: float) -> list[Action]:
-        '''Process one non-empty reading of the caption text taken at time now.'''
-        actions: list[Action] = []
-        pending: dict[str, tuple[int, float]] = {}
+        if drop:
+            self.history += self._sentences(self.text[:drop], self._shown[:drop])
+        elif keep < len(self.text):
+            self.rewrites += 1
 
-        # dict.fromkeys: each sentence once, in spoken order
-        for sentence in dict.fromkeys(split_into_sentences(text)):
-            if is_incomplete_sentence(sentence):
-                continue
+        # A rewritten sentence keeps the time at which its draft appeared
+        shown = self._shown[drop:drop + len(text)]
+        self._shown = shown + [now] * (len(text) - len(shown))
+        self.text = text
+        return True
 
-            similar_index, should_replace = find_and_replace_similar(sentence, self.saved, now)
-            if similar_index is not None:
-                if should_replace:
-                    actions.append(self._replace(similar_index, sentence))
-                continue
+    def captions(self, include_unfinished: bool = False) -> list[Caption]:
+        '''The transcript so far; optionally with the sentence still being spoken.'''
+        current = self._sentences(self.text, self._shown)
+        if current and not include_unfinished and is_incomplete_sentence(current[-1][1]):
+            current.pop()
+        return self.history + current
 
-            count, first_seen = self.pending.get(sentence, (0, now))
-            count += 1
-            pending[sentence] = (count, first_seen)
-            if (count >= STABLE_THRESHOLD and now - first_seen >= STABLE_SECONDS
-                    and sentence not in self.seen):
-                print(f"[SAVE] {sentence}")
-                actions.append(self._append(sentence, now))
-                # forget old captions, so that a sentence repeated much later
-                # (e.g. after a loop) is recorded again
-                if len(self.saved) >= MAX_SAVED_SENTENCES:
-                    self.saved.pop(0)
+    def _continues(self, text: str, drop: int, keep: int, now: float) -> bool:
+        '''False if text is a new text rather than a later version of self.text.'''
+        rewritten = len(self.text) - drop - keep
+        if rewritten > _MAX_REWRITE:
+            return False
+        if keep >= _PROBE or rewritten == 0:
+            return True
+        # (nearly) everything changed: normal for the first words, otherwise
+        # the two versions must at least resemble each other
+        return (now - self._shown[0] < _YOUNG
+                or SequenceMatcher(None, self.text, text[:len(self.text)], autojunk=False).ratio() >= 0.6)
 
-        self.pending = pending
-        self.last_full_text = text
-        return actions
-
-    def finish(self, now: float) -> list[Action]:
-        '''Save what is still pending when recording stops.'''
-        actions: list[Action] = []
-
-        for sentence in self.pending:
-            if sentence not in self.seen:
-                print(f"[SAVE ON EXIT] {sentence}")
-                actions.append(self._append(sentence, now))
-
-        text = self.last_full_text
-        if not text:
-            return actions
-
-        last_punct_match = None
-        last_two_punct_match = None
-        for m in re.finditer(r'[，。！？.;!?]+', text):
-            last_two_punct_match = last_punct_match
-            last_punct_match = m
-        if last_punct_match:
-            trailing_text = text[last_punct_match.end():].strip()
-        else:
-            trailing_text = text.strip()
-        second_last_text = (text[last_two_punct_match.end(): last_punct_match.start() + 1].strip()
-                            if last_two_punct_match else "")
-
-        for label, candidate in (("SECOND LAST", second_last_text), ("TRAILING", trailing_text)):
-            action = self._save_on_exit(candidate, label, now)
-            if action is not None:
-                actions.append(action)
-        return actions
-
-    def _save_on_exit(self, text: str, label: str, now: float) -> Action | None:
-        if not text or text in self.seen:
-            return None
-        # a more complete version of a recently saved line replaces it
-        for i, (_, saved_text) in enumerate(self.saved):
-            if (deduper.is_similar(text, saved_text, SIMILARITY)
-                    and deduper.is_better_version(text, saved_text)):
-                print(f"[REPLACE {label} ON EXIT] {text}")
-                return self._replace(i, text)
-        if any(deduper.is_similar(text, s, SIMILARITY) for s in self.seen):
-            return None
-        print(f"[SAVE {label} ON EXIT] {text}")
-        return self._append(text, now)
+    @staticmethod
+    def _sentences(text: str, shown: list[float]) -> list[Caption]:
+        # Live Captions only drops whole lines, and a line always ends with a
+        # sentence. Splitting line by line gives the same result before and
+        # after the lines above it are dropped.
+        captions: list[Caption] = []
+        start = 0
+        for line in text.splitlines(keepends=True):
+            position = 0
+            for sentence in split_into_sentences(line):
+                found = line.find(sentence, position)
+                if found >= 0:
+                    position = found
+                captions.append((shown[start + position], sentence))
+                if found >= 0:
+                    position = min(found + len(sentence), len(line) - 1)
+            start += len(line)
+        return captions

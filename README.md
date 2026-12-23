@@ -82,7 +82,7 @@ Everything is in [`src/function/config.py`](src/function/config.py):
 | `START_HOTKEY` / `STOP_HOTKEY` | `win+alt+c` / `win+alt+x` | Modifiers `win alt ctrl shift` + a key `A-Z 0-9 F1-F24` |
 | `HOTKEY_FEEDBACK_SOUND` | `True` | Beep when a hotkey is received |
 | `CLOSE_LIVE_CAPTIONS_ON_STOP` | `True` | Close the Live Captions window after saving |
-| `STABLE_THRESHOLD`, `SIMILARITY`, ... | | Caption de-duplication quality, see comments in the file |
+| `SAVE_INTERVAL` | `2.0` | How often the transcript file is updated while recording, in seconds |
 | `SAVE_CAPTION_SNAPSHOTS` | `True` | Also save the raw caption text of every poll to `snapshots\` in the save folder, for `scripts\replay.py` (roughly 1 MB per hour) |
 
 Run `install.cmd -Restart` after changing hotkeys. Other settings apply to the
@@ -113,9 +113,9 @@ next recording.
 ## How it works
 
 Live Captions exposes its text through Windows UI Automation. The recorder
-polls that text four times a second, splits it into sentences, waits until a
-sentence is stable, and appends it to the file. Improved versions of a sentence
-replace earlier ones, and duplicates are cleaned up when you stop. See
+polls that text four times a second, follows every correction Live Captions
+makes to its last sentences, and writes the result to the file, one sentence per
+line. See
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the components and data flow.
 
 ## Repository layout
@@ -127,7 +127,7 @@ replace earlier ones, and duplicates are cleaned up when you stop. See
 | `AutoStartLiveCaptions.py` | Recording worker started by the hotkey (this fork) |
 | `src/main.py` | The floating ● / ◼ dashboard (original, restructured) |
 | `src/function/config.py` | All settings |
-| `src/function/texthook.py`, `tracker.py`, `dedup.py`, `transformation.py`, `save.py` | Caption capture, de-duplication and saving (original, with fixes; `tracker.py` split out of `texthook.py`) |
+| `src/function/texthook.py`, `tracker.py`, `dedup.py`, `transformation.py`, `save.py` | Caption capture and saving (from the original; `tracker.py` was rewritten in this fork) |
 | `src/function/snapshots.py`, `scripts/replay.py` | Raw caption snapshots and the offline replay harness (this fork) |
 | `src/function/livecaptions.py`, `hotkeys.py`, `winapi.py`, `applog.py` | Live Captions control, hotkeys, Win32 calls, logging (this fork) |
 | `scripts/diagnose_live_captions.py` | Dumps the Live Captions UI tree for troubleshooting |
@@ -151,7 +151,7 @@ snapshots through it, before and after the change:
 .venv\Scripts\python.exe scripts\replay.py "<save folder>\snapshots\<name>.snapshots.jsonl" --reference corrected.txt
 ```
 
-It reports the lines saved and removed by cleanup, suspected duplicates left,
+It reports the lines saved, corrections followed, suspected duplicates,
 and, with a hand-corrected `--reference` transcript, the word error rate.
 `--help` lists the options. The plan this serves is in
 [docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md).

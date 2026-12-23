@@ -1,15 +1,13 @@
 '''
 Writing captions to the transcript file.
 
-Each line is "[HH:MM:SS] sentence". Lines can later be replaced in place
-when a better (more complete) version of the same sentence arrives.
+Each line is "[HH:MM:SS] sentence". Live Captions keeps correcting its last few
+sentences, so the end of the file is rewritten while recording.
 '''
 import os
 import time
 import tkinter as tk
 from tkinter import filedialog
-
-import aiofiles
 
 from function import config
 
@@ -47,39 +45,42 @@ def format_line(caption: tuple[float, str]) -> str:
     return f"[{time.strftime('%H:%M:%S', time.localtime(t))}] {cap}\n"
 
 
-def replace_caption_line(lines: list[str], old_caption: tuple[float, str],
-                         new_caption: tuple[float, str]) -> bool:
-    '''Replace the line of old_caption in lines with new_caption, keeping its time.'''
-    t_old, cap_old = old_caption
-    _, cap_new = new_caption
-    t_formatted = time.strftime("%H:%M:%S", time.localtime(t_old))
-
-    for idx, line in enumerate(lines):
-        if t_formatted in line and cap_old in line:
-            lines[idx] = format_line((t_old, cap_new))
-            print(f"[REPLACE] Replaced:\n  OLD: {cap_old}\n  NEW: {cap_new}")
-            return True
-    return False
-
-
 def snapshot_path(filename: str) -> str:
     '''Where the raw caption snapshots of a transcript go: snapshots/<name>.snapshots.jsonl.'''
     folder, name = os.path.split(filename)
     return os.path.join(folder, "snapshots", os.path.splitext(name)[0] + ".snapshots.jsonl")
 
 
-async def save_replace_txt(filename, old_caption: tuple[float, str], new_caption: tuple[float, str]):
-    ''' Replace old caption with new caption '''
-    async with aiofiles.open(filename, "r", encoding="utf-8") as f:
-        lines = await f.readlines()
+class TranscriptFile:
+    '''Keeps a transcript file equal to a list of captions, rewriting only what changed.'''
 
-    replace_caption_line(lines, old_caption, new_caption)
+    def __init__(self, filename: str) -> None:
+        self.filename = filename
+        self._written: list[bytes] = []
 
-    async with aiofiles.open(filename, "w", encoding="utf-8") as f:
-        await f.writelines(lines)
+    def write(self, captions: list[tuple[float, str]]) -> None:
+        '''Update the file. It is created with the first caption. Raises OSError.'''
+        lines = [format_line(c).replace("\n", os.linesep).encode("utf-8") for c in captions]
+        if lines == self._written:
+            return
 
+        same = 0
+        for old, new in zip(self._written, lines):
+            if old != new:
+                break
+            same += 1
+        offset = sum(map(len, self._written[:same]))
 
-async def save_txt(filename, new_caption: tuple[float, str]):
-    ''' Add new caption '''
-    async with aiofiles.open(filename, "a", encoding="utf-8") as f:
-        await f.write(format_line(new_caption))
+        # Start over if the file was moved, deleted or edited in the meantime
+        try:
+            unchanged = os.path.getsize(self.filename) == sum(map(len, self._written))
+        except FileNotFoundError:
+            unchanged = False
+        if not self._written or not unchanged:
+            same = offset = 0
+
+        with open(self.filename, "r+b" if offset else "wb") as f:
+            f.seek(offset)
+            f.write(b"".join(lines[same:]))
+            f.truncate()
+        self._written = lines

@@ -74,13 +74,26 @@ as described below. It is based on upstream commit `309ebae`
 - Findings and the roadmap for improving accuracy are in
   [docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md).
 
+## Accuracy
+
+- The transcript follows the Live Captions text by position instead of guessing
+  which sentences are versions of each other. Corrections are taken over however
+  late they arrive, moved sentence ends no longer duplicate words, and a sentence
+  said twice is saved twice.
+- Short answers such as "OK." and "No." are saved.
+- The time of a line is when the sentence first appeared, not when it was saved.
+- This replaces the stability counter, the similarity rules and the cleanup when
+  you stop, with their settings (`STABLE_THRESHOLD`, `SIMILARITY`,
+  `MAX_SAVED_SENTENCES`, `MIN_LENGTH`). The fixes to them listed above are
+  therefore history.
+
 ## Performance
 
 - Captions are now really read every 0.25 s. Before, comparing sentences slowed
   this down to 0.6 to 0.8 s in long recordings.
-- Stopping a long recording takes about a second instead of about two minutes.
-- New setting `STABLE_SECONDS` (1.5): how long a sentence must stay unchanged
-  before it is saved. Slow polling used to cause this delay by accident.
+- Stopping is immediate. It took about two minutes after a long recording.
+- While recording, the file is updated every 2 seconds (`SAVE_INTERVAL`), and only
+  its changed end is written. `aiofiles` is no longer needed.
 
 ## Code structure
 

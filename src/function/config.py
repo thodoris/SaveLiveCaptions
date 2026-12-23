@@ -64,25 +64,9 @@ CLOSE_LIVE_CAPTIONS_ON_STOP = True
 # Caption capture quality (texthook)
 # ============================================================
 
-# The threshold for considering sentences as stable
-# default is 3, meaning a sentence must be observed 3 times to be considered stable
-STABLE_THRESHOLD = 3
-
-# ... and for at least this many seconds. Live Captions keeps rewriting a sentence
-# for a moment after it appears; a lower value saves more unfinished drafts.
-STABLE_SECONDS = 1.5
-
-# The maximum number of saved sentences to keep in memory
-# default is 50
-MAX_SAVED_SENTENCES = 50
-
-# The minimum length of a sentence to be considered for saving
-# default is 10 characters
-MIN_LENGTH = 10
-
-# WHEN TEXTHOOKING the similarity threshold for considering two sentences as similar
-# default is 0.85, meaning sentences with similarity above 0.85 will be considered similar
-SIMILARITY = 0.85
+# How often the transcript file is updated during a recording, in seconds.
+# A crash loses at most this much; Live Captions' corrections are written too.
+SAVE_INTERVAL = 2.0
 
 # Also save what Live Captions showed at every poll, to
 # <save folder>\snapshots\<transcript name>.snapshots.jsonl (roughly 1 MB per hour).

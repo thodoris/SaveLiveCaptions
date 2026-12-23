@@ -1,22 +1,18 @@
-"""Unit tests for caption snapshots, the replay harness and CaptionTracker."""
+"""Unit tests for caption snapshots and the replay harness."""
 import importlib.util
 import os
 import random
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
-from io import StringIO
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from fake_captions import MEETING, WORD_FIX, caption_stream  # noqa: E402
+from fake_captions import MEETING, caption_stream  # noqa: E402
 from function import snapshots  # noqa: E402
-from function.config import STABLE_SECONDS  # noqa: E402
-from function.tracker import Append, CaptionTracker  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("replay", ROOT / "scripts" / "replay.py")
 replay = importlib.util.module_from_spec(_spec)
@@ -28,15 +24,9 @@ def finals(sentences):
     return [s[1] if isinstance(s, tuple) else s for s in sentences]
 
 
-# The meeting without the corrected word, which the pipeline cannot handle yet
-CLEAN = [s for s in MEETING if s is not WORD_FIX]
-
-
 def run_replay(polls):
-    with redirect_stdout(StringIO()):
-        raw, stats = replay.replay(polls)
-        final = replay.cleanup(raw)
-    return [replay.sentence_of(line) for line in final], stats
+    lines, stats = replay.replay(polls)
+    return [replay.sentence_of(line) for line in lines], stats
 
 
 class DiffTest(unittest.TestCase):
@@ -102,47 +92,36 @@ class SnapshotFileTest(unittest.TestCase):
 
 class ReplayTest(unittest.TestCase):
     def test_quick_revisions_give_a_clean_transcript(self):
-        sentences, stats = run_replay(caption_stream(CLEAN))
-        self.assertEqual(sentences, finals(CLEAN))
-        self.assertEqual(stats["replaces_not_found"], 0)
+        sentences, stats = run_replay(caption_stream(MEETING))
+        self.assertEqual(sentences, finals(MEETING))
+        self.assertGreater(stats["rewrites"], 0)
+        self.assertEqual(stats["restarts"], 0)
+
+    def test_late_revisions_replace_the_draft(self):
+        # other sentences have followed by the time a revision arrives
+        for delay in (2.5, 4.0, 8.0):
+            sentences, _ = run_replay(caption_stream(MEETING, words_per_second=5, revise_after=delay,
+                                                     silence_after=10))
+            self.assertEqual(sentences, finals(MEETING), delay)
 
     def test_text_scrolling_away_loses_nothing(self):
-        sentences, _ = run_replay(caption_stream(CLEAN, max_chars=120))
-        self.assertEqual(sentences, finals(CLEAN))
+        sentences, _ = run_replay(caption_stream(MEETING, max_chars=200))
+        self.assertEqual(sentences, finals(MEETING))
 
     def test_unfinished_speech_is_saved_on_stop(self):
-        sentences, _ = run_replay(caption_stream(CLEAN, unfinished_tail="so the plan is"))
-        self.assertEqual(sentences, finals(CLEAN) + ["so the plan is"])
+        sentences, _ = run_replay(caption_stream(MEETING, unfinished_tail="so the plan is"))
+        self.assertEqual(sentences, finals(MEETING) + ["so the plan is"])
 
-    def test_quickly_corrected_word_is_saved_corrected(self):
-        # corrected before the draft has been stable for STABLE_SECONDS
-        sentences, _ = run_replay(caption_stream(MEETING, revise_after=1.0))
-        self.assertEqual(sentences, finals(MEETING))
+    def test_repeated_sentences_are_all_kept(self):
+        spoken = ["Thank you.", "Next slide please.", "Thank you.", "Thank you.",
+                  "Can everyone see my screen?", *MEETING, "Can everyone see my screen?", "Next slide please."]
+        for max_chars in (150, 4000):
+            sentences, _ = run_replay(caption_stream(spoken, max_chars=max_chars))
+            self.assertEqual(sentences, finals(spoken), max_chars)
 
-    def test_sentence_must_be_stable_for_a_minimum_time(self):
-        # the number of polls alone depends on how fast the computer polls
-        tracker = CaptionTracker()
-        text = "The new office opens in March."
-        with redirect_stdout(StringIO()):
-            saved_at = [i / 10 for i in range(40) if tracker.poll(text, i / 10)]
-        self.assertEqual(saved_at, [STABLE_SECONDS])
-
-    # Known weaknesses, see docs/IMPROVEMENT_PLAN.md. Remove expectedFailure
-    # once the pipeline handles them.
-
-    @unittest.expectedFailure
-    def test_late_revisions_replace_the_draft(self):
-        # a revision that arrives more than 3 s after the draft was saved
-        # is kept as an extra line (step 2)
-        sentences, _ = run_replay(caption_stream(CLEAN, words_per_second=5, revise_after=4.0))
-        self.assertEqual(sentences, finals(CLEAN))
-
-    @unittest.expectedFailure
-    def test_corrected_word_replaces_the_draft(self):
-        # "and to designers." -> "and two designers." is >= 95% similar, so
-        # is_better_version() treats it as the same sentence and keeps the draft
-        sentences, _ = run_replay(caption_stream(MEETING, revise_after=2.5))
-        self.assertEqual(sentences, finals(MEETING))
+    def test_slow_polling_gives_the_same_transcript(self):
+        polls = caption_stream(MEETING, max_chars=300)
+        self.assertEqual(run_replay(replay.resample(polls, 1.5))[0], finals(MEETING))
 
     def test_resample_uses_latest_text(self):
         polls = [(0.0, "a"), (0.6, "b"), (1.0, "c")]
@@ -163,18 +142,6 @@ class ScoringTest(unittest.TestCase):
                  "[10:00:04] Revenue grew by three point five percent last quarter.\n",
                  "[10:00:08] Any questions before we move on?\n"]
         self.assertEqual(len(replay.suspected_duplicates(lines)), 1)
-
-
-class TrackerTest(unittest.TestCase):
-    def test_sentences_of_one_poll_are_saved_in_spoken_order(self):
-        tracker = CaptionTracker()
-        text = "Alpha bravo charlie delta echo. Foxtrot golf hotel india. Juliet kilo lima mike."
-        with redirect_stdout(StringIO()):
-            for i in range(3):
-                actions = tracker.poll(text, 100.0 + i)
-        saved = [a.caption[1] for a in actions if isinstance(a, Append)]
-        self.assertEqual(saved, ["Alpha bravo charlie delta echo.", "Foxtrot golf hotel india.",
-                                 "Juliet kilo lima mike."])
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ Replay a recording's caption snapshots through the capture pipeline, offline.
 Every recording also saves what Live Captions showed at each poll to
 <save folder>\\snapshots\\<name>.snapshots.jsonl (config.SAVE_CAPTION_SNAPSHOTS).
 This script feeds those readings to the same CaptionTracker the recorder
-uses, applies the same cleanup, and reports how the transcript came out.
+uses, and reports how the transcript came out.
 Run it before and after a change to the pipeline to measure the change.
 
     python scripts/replay.py SNAPSHOTS.jsonl
@@ -21,18 +21,15 @@ import json
 import os
 import re
 import sys
-import tempfile
 from collections.abc import Iterable, Iterator
-from contextlib import redirect_stdout
-from io import StringIO
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from function import snapshots  # noqa: E402
 from function.dedup import Deduplicator  # noqa: E402
-from function.save import format_line, replace_caption_line  # noqa: E402
-from function.tracker import Append, CaptionTracker  # noqa: E402
+from function.save import format_line  # noqa: E402
+from function.tracker import CaptionTracker  # noqa: E402
 
 TIMESTAMP = re.compile(r"^\s*\[\d{2}:\d{2}:\d{2}\]\s*")
 deduper = Deduplicator()
@@ -59,53 +56,20 @@ def resample(polls: Iterable[tuple[float, str]], interval: float) -> Iterator[tu
 def replay(polls: Iterable[tuple[float, str]]) -> tuple[list[str], dict]:
     '''Run the polls through a CaptionTracker. Returns (transcript lines, counters).'''
     tracker = CaptionTracker()
-    lines: list[str] = []
-    stats = {"polls": 0, "polls_with_text": 0, "text_changes": 0,
-             "appends": 0, "replaces": 0, "replaces_not_found": 0,
-             "duration_s": 0.0}
+    stats = {"polls": 0, "text_changes": 0, "duration_s": 0.0}
     first = last = None
-    previous = None
-
-    def apply(actions) -> None:
-        for action in actions:
-            if isinstance(action, Append):
-                lines.append(format_line(action.caption))
-                stats["appends"] += 1
-            else:
-                stats["replaces"] += 1
-                if not replace_caption_line(lines, action.old, action.new):
-                    stats["replaces_not_found"] += 1
 
     for now, text in polls:
         first = now if first is None else first
         last = now
         stats["polls"] += 1
-        if text != previous:
-            stats["text_changes"] += 1
-            previous = text
-        if not text:
-            continue
-        stats["polls_with_text"] += 1
-        apply(tracker.poll(text, now))
+        stats["text_changes"] += tracker.poll(text, now)
 
     if last is not None:
-        apply(tracker.finish(last))
         stats["duration_s"] = round(last - first, 1)
-    return lines, stats
-
-
-def cleanup(lines: list[str]) -> list[str]:
-    '''Apply Deduplicator.cleanup_file, as the recorder does when it stops.'''
-    fd, path = tempfile.mkstemp(suffix=".txt")
-    os.close(fd)
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            f.writelines(lines)
-        deduper.cleanup_file(path)
-        with open(path, encoding="utf-8") as f:
-            return f.readlines()
-    finally:
-        os.remove(path)
+    stats["rewrites"] = tracker.rewrites
+    stats["restarts"] = tracker.restarts
+    return [format_line(c) for c in tracker.captions(include_unfinished=True)], stats
 
 
 # ------------------------------------------------------------
@@ -175,61 +139,45 @@ def main(argv: list[str] | None = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("snapshots", help="a .snapshots.jsonl file")
     parser.add_argument("--reference", help="hand-corrected transcript, to compute WER")
-    parser.add_argument("--out", help="write the replayed transcript (after cleanup) here")
-    parser.add_argument("--raw-out", help="write the replayed transcript before cleanup here")
-    parser.add_argument("--no-cleanup", action="store_true", help="skip Deduplicator.cleanup_file")
+    parser.add_argument("--out", help="write the replayed transcript here")
     parser.add_argument("--poll-interval", type=float,
                         help="poll every N seconds instead of at the recorded poll times")
     parser.add_argument("--json", metavar="PATH", help="also write the metrics as JSON ('-' for stdout)")
     parser.add_argument("--show-duplicates", action="store_true", help="list the suspected duplicates")
-    parser.add_argument("-v", "--verbose", action="store_true", help="show the pipeline's own log lines")
     args = parser.parse_args(argv)
 
-    header, polls = snapshots.read(args.snapshots)
+    _, polls = snapshots.read(args.snapshots)
     if args.poll_interval:
         polls = resample(polls, args.poll_interval)
 
-    log = StringIO()
-    with redirect_stdout(sys.stdout if args.verbose else log):
-        raw, stats = replay(polls)
-        final = raw if args.no_cleanup else cleanup(raw)
+    lines, stats = replay(polls)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as f:
+            f.writelines(lines)
 
-    for path, lines in ((args.raw_out, raw), (args.out, final)):
-        if path:
-            with open(path, "w", encoding="utf-8") as f:
-                f.writelines(lines)
-
-    duplicates = suspected_duplicates(final)
+    duplicates = suspected_duplicates(lines)
     metrics = {
         "snapshots": os.path.abspath(args.snapshots),
-        "settings": {"stable_threshold": header.get("stable_threshold"),
-                     "poll_interval": args.poll_interval or "recorded"},
+        "poll_interval": args.poll_interval or "recorded",
         **stats,
-        "raw_lines": len(raw),
-        "final_lines": len(final),
-        "removed_by_cleanup": len(raw) - len(final),
+        "lines": len(lines),
         "suspected_duplicates": len(duplicates),
     }
     if args.reference:
         reference = read_reference(args.reference)
-        metrics["raw"] = word_errors(reference, words(" ".join(map(sentence_of, raw))))
-        metrics["final"] = word_errors(reference, words(" ".join(map(sentence_of, final))))
+        metrics["score"] = word_errors(reference, words(" ".join(map(sentence_of, lines))))
 
     print(f"Replayed {metrics['snapshots']}")
     print(f"  duration            : {stats['duration_s']} s, {stats['polls']} polls, "
           f"{stats['text_changes']} text changes")
-    print(f"  appends / replaces  : {stats['appends']} / {stats['replaces']}"
-          + (f" ({stats['replaces_not_found']} replaced line not found)" if stats["replaces_not_found"] else ""))
-    removed_pct = f" ({100 * metrics['removed_by_cleanup'] / len(raw):.0f}%)" if raw else ""
-    print(f"  lines raw -> final  : {len(raw)} -> {len(final)}, "
-          f"{metrics['removed_by_cleanup']} removed by cleanup{removed_pct}")
-    print(f"  suspected duplicates: {len(duplicates)} nearby pairs left in the final transcript")
+    print(f"  corrections followed: {stats['rewrites']}, restarts of the text: {stats['restarts']}")
+    print(f"  transcript lines    : {len(lines)}")
+    print(f"  suspected duplicates: {len(duplicates)} nearby pairs (or sentences really said twice)")
     if args.reference:
-        for label in ("raw", "final"):
-            m = metrics[label]
-            print(f"  WER {label:<5}           : {m['wer']:.1%} "
-                  f"(sub {m['substitutions']}, del {m['deletions']}, ins {m['insertions']}; "
-                  f"{m['reference_words']} reference words)")
+        m = metrics["score"]
+        print(f"  WER                 : {m['wer']:.1%} "
+              f"(sub {m['substitutions']}, del {m['deletions']}, ins {m['insertions']}; "
+              f"{m['reference_words']} reference words)")
     if args.show_duplicates:
         for a, b in duplicates:
             print(f"    - {a}\n      {b}")

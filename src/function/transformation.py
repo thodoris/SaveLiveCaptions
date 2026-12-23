@@ -2,7 +2,7 @@
 Convert spoken numbers to digits for sentence comparison.
 
 Live Captions sometimes writes the same number as words and later as digits
-("twenty twenty six" / "2026"). The deduplicator normalizes sentences with
+("twenty twenty six" / "2026"). function.dedup normalizes sentences with
 word_to_number() before comparing them, so that both versions look alike.
 The saved transcript text is never changed by this module.
 

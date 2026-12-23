@@ -2,31 +2,20 @@
 Capture loop: reads the ever-changing Live Captions text and writes the transcript.
 
 hook() polls the caption text every 250 ms and hands each reading to a
-CaptionTracker (function.tracker), which decides which sentences to append
-and which earlier lines to replace. When stopped, the pending and trailing
-sentences are flushed and the file is cleaned by Deduplicator.cleanup_file.
+CaptionTracker (function.tracker), which keeps the transcript in step with it.
+The transcript file is updated every SAVE_INTERVAL seconds and when stopped.
 
 Every reading is also written to a snapshot file (function.snapshots), so the
-recording can be replayed offline with scripts/replay.py. Thresholds and the
-SAVE_CAPTION_SNAPSHOTS switch live in config.py.
+recording can be replayed offline with scripts/replay.py. The settings live in
+config.py.
 '''
 import asyncio
 import time
 
 from function import config, livecaptions
-from function.save import save_replace_txt, save_txt, snapshot_path
+from function.save import TranscriptFile, snapshot_path
 from function.snapshots import SnapshotWriter
-from function.tracker import (  # noqa: F401  (re-exported for callers and tests)
-    Action, Append, CaptionTracker, Replace, deduper,
-    find_and_replace_similar, is_incomplete_sentence, split_into_sentences,
-)
-
-
-async def apply_action(filename: str, action: Action) -> None:
-    if isinstance(action, Append):
-        await save_txt(filename, action.caption)
-    else:
-        await save_replace_txt(filename, action.old, action.new)
+from function.tracker import CaptionTracker
 
 
 def open_snapshots(filename: str) -> SnapshotWriter | None:
@@ -34,11 +23,7 @@ def open_snapshots(filename: str) -> SnapshotWriter | None:
         return None
     path = snapshot_path(filename)
     try:
-        writer = SnapshotWriter(path, time.time(),
-                                transcript=filename,
-                                stable_threshold=config.STABLE_THRESHOLD,
-                                stable_seconds=config.STABLE_SECONDS,
-                                similarity=config.SIMILARITY)
+        writer = SnapshotWriter(path, time.time(), transcript=filename)
     except OSError as e:
         print(f"Could not create snapshot file {path}: {e}")
         return None
@@ -46,14 +31,26 @@ def open_snapshots(filename: str) -> SnapshotWriter | None:
     return writer
 
 
-def lc_detect() -> bool:
-    found = livecaptions.is_running()
-    print("Live Captions Found" if found else "Live Captions Not Found")
-    return found
+async def save_final(transcript: TranscriptFile, tracker: CaptionTracker) -> None:
+    '''Write the complete transcript; retry while another program locks the file.'''
+    captions = tracker.captions(include_unfinished=True)
+    for attempt in range(5):
+        if attempt:
+            await asyncio.sleep(0.5)
+        try:
+            transcript.write(captions)
+            print(f"Saved {len(captions)} lines ({tracker.rewrites} corrections followed, "
+                  f"{tracker.restarts} restarts of the caption text).")
+            return
+        except OSError as e:
+            print(f"Could not save the transcript: {e}")
 
 
 async def hook(filename, exit_event):
     tracker = CaptionTracker()
+    transcript = TranscriptFile(filename)
+    saved_at = 0.0
+    unsaved = False
     snapshots: SnapshotWriter | None = None
 
     try:
@@ -79,8 +76,6 @@ async def hook(filename, exit_event):
         print("CaptionsScrollViewer found.")
 
         print("Start capture...")
-        print(f"Settings: STABLE_THRESHOLD={config.STABLE_THRESHOLD}, "
-              f"STABLE_SECONDS={config.STABLE_SECONDS}, SIMILARITY={config.SIMILARITY}")
         snapshots = open_snapshots(filename)
 
         while not exit_event.is_set():
@@ -99,8 +94,14 @@ async def hook(filename, exit_event):
                 await asyncio.sleep(0.5)
                 continue
 
-            for action in tracker.poll(current_text, now):
-                await apply_action(filename, action)
+            unsaved |= tracker.poll(current_text, now)
+            if unsaved and now - saved_at >= config.SAVE_INTERVAL:
+                saved_at = now
+                try:
+                    transcript.write(tracker.captions())
+                    unsaved = False
+                except OSError as e:  # e.g. locked by another program; try again later
+                    print(f"Could not update the transcript: {e}")
 
             await asyncio.sleep(0.25)  # Adjust the sleep time as needed
 
@@ -112,13 +113,5 @@ async def hook(filename, exit_event):
         if snapshots is not None:
             snapshots.close()
 
-        # save the last sentences when exit
-        try:
-            for action in tracker.finish(time.time()):
-                await apply_action(filename, action)
-        except Exception as e:
-            print(f"Error saving last sentences: {e}")
-
-        await asyncio.to_thread(deduper.cleanup_file, filename)
-
+        await save_final(transcript, tracker)
         print("[EXIT] Done!")
