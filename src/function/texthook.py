@@ -3,18 +3,19 @@ Capture loop: reads the ever-changing Live Captions text and writes the transcri
 
 hook() polls the caption text every 250 ms and hands each reading to a
 CaptionTracker (function.tracker), which keeps the transcript in step with it.
-The transcript file is updated every SAVE_INTERVAL seconds and when stopped.
+The transcript file is updated every SAVE_INTERVAL seconds and when stopped, with
+names and acronyms corrected from the user's glossary (function.glossary).
 
-Every reading is also written to a snapshot file (function.snapshots), so the
-recording can be replayed offline with scripts/replay.py. The settings live in
-config.py.
+Every reading is also written, uncorrected, to a snapshot file
+(function.snapshots), so the recording can be replayed offline with
+scripts/replay.py. The settings live in config.py.
 '''
 import asyncio
 import os
 import time
 import traceback
 
-from function import config, livecaptions
+from function import config, glossary, livecaptions
 from function.save import TranscriptFile, snapshot_path
 from function.snapshots import SnapshotWriter
 from function.tracker import CaptionTracker
@@ -34,12 +35,16 @@ def open_snapshots(filename: str) -> SnapshotWriter | None:
     return writer
 
 
-async def save_final(transcript: TranscriptFile, tracker: CaptionTracker) -> None:
+async def save_final(transcript: TranscriptFile, tracker: CaptionTracker, words: glossary.Glossary) -> None:
     '''Write the complete transcript; retry while another program locks the file.'''
-    captions = tracker.captions(include_unfinished=True)
-    if not captions:
+    shown = tracker.captions(include_unfinished=True)
+    if not shown:
         print("No captions were shown; nothing to save.")
         return
+    captions = words.captions(shown)
+    corrected = glossary.count_changes(words, [sentence for _, sentence in shown]).total()
+    if corrected:
+        print(f"Glossary: {corrected} names and acronyms corrected.")
     name, extension = os.path.splitext(transcript.filename)
     for attempt in range(6):
         if attempt:
@@ -74,6 +79,7 @@ async def hook(filename, exit_event) -> None:
     text, so a short interruption loses nothing.
     '''
     tracker = CaptionTracker()
+    words = glossary.load()
     transcript = TranscriptFile(filename)
     saved_at = 0.0
     unsaved = False
@@ -142,7 +148,7 @@ async def hook(filename, exit_event) -> None:
             if unsaved and now - saved_at >= config.SAVE_INTERVAL:
                 saved_at = now
                 try:
-                    transcript.write(tracker.captions())
+                    transcript.write(words.captions(tracker.captions()))
                     unsaved = False
                 except OSError as e:  # e.g. locked by another program; try again later
                     print(f"Could not update the transcript: {e}")
@@ -156,5 +162,5 @@ async def hook(filename, exit_event) -> None:
         if snapshots is not None:
             snapshots.close()
 
-        await save_final(transcript, tracker)
+        await save_final(transcript, tracker, words)
         print("[EXIT] Done!")

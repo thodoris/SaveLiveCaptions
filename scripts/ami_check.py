@@ -85,9 +85,10 @@ def cut(meeting: str, start: float, end: float, target: Path) -> None:
 
 async def record(clip: Path, transcript: Path) -> float:
     '''Play the clip while hook() records. Returns the time at which it started playing.'''
-    from function import livecaptions
+    from function import config, livecaptions
     from function.texthook import hook
 
+    config.GLOSSARY_FILE = ""  # measure Live Captions, not the user's own corrections
     if livecaptions.is_running():
         raise SystemExit("Close Live Captions first.")
     if not livecaptions.start():

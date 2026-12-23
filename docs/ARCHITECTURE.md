@@ -51,6 +51,7 @@ problems stay visible.
 | `function/snapshots.py` | Writes and reads the raw caption text of every poll (`snapshots/*.snapshots.jsonl`), stored as small edits of the previous reading. |
 | `function/dedup.py` | Sentence normalization and similarity, for scoring transcripts in `scripts/replay.py`. |
 | `function/transformation.py` | Spoken numbers to digits ("twenty twenty six" becomes 2026) for similarity comparison. |
+| `function/glossary.py` | Corrects names and acronyms from the user's list, on the way from the tracker to the file. The tracker and the snapshots keep the original text. |
 | `function/save.py` | Transcript and snapshot file naming, line formatting, `TranscriptFile` (rewrites only the changed end of the file). |
 | `function/hotkeys.py` | `HotkeyListener`: `RegisterHotKey` plus a dedicated message-loop thread. Parses `"win+alt+c"`. |
 | `function/trigger.py` | `CaptionsTrigger`: starts a recording when the user opens Live Captions (`RECORD_WITH_LIVE_CAPTIONS`). |

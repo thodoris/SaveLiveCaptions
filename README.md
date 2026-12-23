@@ -72,6 +72,30 @@ run `install.cmd -Restart`. Then:
 default. The hotkeys keep working. Closing Live Captions also saves and ends a
 recording that was started with the hotkey, whatever this is set to.
 
+### Correcting names and acronyms
+
+List the names and acronyms that Live Captions gets wrong in `glossary.txt` in the
+recordings folder, one per line:
+
+```text
+SEPA: Cepa, SIPA
+Walter
+```
+
+- After the colon come the misheard forms. They are replaced wherever they occur.
+- A name of 6 letters or more also gets single wrong letters corrected without
+  listing them (`Walder` becomes `Walter`), except at the start of a sentence.
+- Acronyms are never guessed, because a similar one can be real. List the misheard forms.
+- An entry is never changed itself. If two similar names both occur, add both.
+
+```powershell
+.venv\Scripts\python.exe scripts\glossary.py
+```
+
+This creates the file if there is none, shows what it corrects in your recordings, and
+lists similar words that you may want to add. `--correct TRANSCRIPT.txt` corrects an
+earlier transcript into a second file. The snapshots keep the original text.
+
 ### Managing the service
 
 ```powershell
@@ -97,6 +121,7 @@ Everything is in [`src/function/config.py`](src/function/config.py):
 | `RECORD_WITH_LIVE_CAPTIONS` | `False` | Also start recording whenever Live Captions is opened, e.g. with its Quick Settings button |
 | `CLOSE_LIVE_CAPTIONS_ON_STOP` | `True` | Close the Live Captions window after saving |
 | `SAVE_INTERVAL` | `2.0` | How often the transcript file is updated while recording, in seconds |
+| `GLOSSARY_FILE` | `glossary.txt` in the default save folder | Names and acronyms to correct, see above. `""` = off |
 | `SAVE_CAPTION_SNAPSHOTS` | `True` | Also save the raw caption text of every poll to `snapshots\` in the save folder, for `scripts\replay.py` (roughly 1 MB per hour) |
 
 Run `install.cmd -Restart` after changing hotkeys or `RECORD_WITH_LIVE_CAPTIONS`. Other settings apply to the
@@ -142,6 +167,7 @@ line. See
 | `src/main.py` | The floating ● / ◼ dashboard (original, restructured) |
 | `src/function/config.py` | All settings |
 | `src/function/texthook.py`, `tracker.py`, `dedup.py`, `transformation.py`, `save.py` | Caption capture and saving (from the original; `tracker.py` was rewritten in this fork) |
+| `src/function/glossary.py`, `scripts/glossary.py` | Correction of names and acronyms, and suggestions for the list (this fork) |
 | `src/function/snapshots.py`, `scripts/replay.py` | Raw caption snapshots and the offline replay harness (this fork) |
 | `src/function/livecaptions.py`, `hotkeys.py`, `winapi.py`, `applog.py` | Live Captions control, hotkeys, Win32 calls, logging (this fork) |
 | `scripts/diagnose_live_captions.py` | Dumps the Live Captions UI tree for troubleshooting |

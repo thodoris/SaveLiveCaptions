@@ -99,6 +99,11 @@ as described below. It is based on upstream commit `309ebae`
 - If the transcript file is locked by another program when you stop, it is saved
   as `<name>_complete.txt`.
 
+## Glossary
+
+- Names and acronyms are corrected from `glossary.txt` in the recordings folder.
+  `scripts/glossary.py` suggests entries and corrects earlier transcripts.
+
 ## Performance
 
 - Captions are now really read every 0.25 s. Before, comparing sentences slowed

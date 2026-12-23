@@ -121,7 +121,7 @@ Captions' guesses.
 | 2b | Late corrections replace the draft, repeated sentences are kept. | Done 2026-12-23, follows from step 2 |
 | 3 | **Error recovery**: when reading the captions fails while Live Captions is open, look the control up again, then renew the UI Automation connection, until it works. A locked transcript is saved under a second name. | Done 2026-12-23 |
 | 4 | Performance: single-pass splitter, cached normalisation and comparisons, cheap upper limit before the full comparison. | Done 2026-12-23 |
-| 5 | Glossary of names and acronyms with fuzzy replacement (no model). Feeds step 6 too. | To do |
+| 5 | **Glossary** of names and acronyms (`function/glossary.py`, no model). Acronyms only from listed forms; names also with a wrong letter. Feeds step 6 too. | Done 2026-12-23 |
 | 6 | **Optional LLM cleanup at stop** (off by default: sends text to an external API). Blocks of ~40 lines with ~10 previous corrected lines as context; fix misheard words, punctuation, fragments, duplicates; keep timestamps, never add content; JSON output per line id; keep the raw file as `_raw.txt`. Model `claude-opus-5-5` at low effort; compare `claude-haiku-5-5` on the eval set. Prompt caching for the glossary; Batch API if the result is not needed at once. Local alternative: Ollama (weaker in Greek). | To do |
 | 7 | Same correction during recording on a background thread, every N sentences. | Later |
 | 8 | Whisper (faster-whisper) as a second transcriber on recorded loopback audio, aligned by timestamp and reconciled by the LLM. Biggest gain for Greek, accents and names; needs audio capture and CPU/GPU time. | Later |
@@ -225,3 +225,7 @@ Greek, strong accents, names and acronyms.
   of 10 minutes, the part that Live Captions had already dropped is missing (about
   1,000 words). The recording of 2026-11-09 had stopped at its first failed read,
   while the dashboard stayed open for five more minutes.
+- 2026-12-23: glossary (step 5). In the two real recordings, acronyms are often one
+  letter off, and so are other real acronyms, so those are never guessed. Check of
+  the name matching: each of the 158 names and acronyms in the recordings as the only
+  entry changed nothing but spellings of that same name.

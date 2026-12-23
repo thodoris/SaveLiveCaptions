@@ -75,8 +75,15 @@ CLOSE_LIVE_CAPTIONS_ON_STOP = True
 # A crash loses at most this much; Live Captions' corrections are written too.
 SAVE_INTERVAL = 2.0
 
+# Names and acronyms to correct in the transcript, one per line, each optionally
+# followed by what Live Captions writes instead, e.g. "SEPA: Cepa, SIPA".
+# Read at the start of each recording; no such file or "" = no corrections.
+# scripts/glossary.py suggests entries from your recordings.
+GLOSSARY_FILE = os.path.join(DEFAULT_SAVE_DIR, "glossary.txt")
+
 # Also save what Live Captions showed at every poll, to
 # <save folder>\snapshots\<transcript name>.snapshots.jsonl (roughly 1 MB per hour).
 # scripts/replay.py replays such a file through the capture pipeline, to measure
-# changes to it. The file holds the same text as the transcript.
+# changes to it. The file holds the text without
+# the corrections of the glossary.
 SAVE_CAPTION_SNAPSHOTS = True

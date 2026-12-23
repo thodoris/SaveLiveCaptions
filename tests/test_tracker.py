@@ -137,6 +137,10 @@ class HookTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.path = os.path.join(folder.name, "t.txt")
         self.connections: list[bool] = []
+        self.glossary = os.path.join(folder.name, "glossary.txt")  # not the user's own
+        patch = mock.patch.object(texthook.config, "GLOSSARY_FILE", self.glossary)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def record(self, readings, window_open=lambda: True, stop_at_end=True):
         '''Run hook() over the readings; an exception among them is raised by that read.'''
@@ -182,6 +186,13 @@ class HookTest(unittest.TestCase):
                          "We hired two designers. Thank you all"]),
             ["We hired two designers.", "Thank you all"])
         self.assertTrue(os.path.exists(os.path.join(os.path.dirname(self.path), "snapshots", "t.snapshots.jsonl")))
+
+    def test_glossary_corrects_the_transcript_but_not_the_snapshots(self):
+        with open(self.glossary, "w", encoding="utf-8") as f:
+            f.write("SEPA: Cepa\n")
+        self.assertEqual(self.record(["The Cepa wallet.", "The Cepa wallet. Thanks."]), ["The SEPA wallet.", "Thanks."])
+        with open(os.path.join(os.path.dirname(self.path), "snapshots", "t.snapshots.jsonl"), encoding="utf-8") as f:
+            self.assertNotIn("SEPA", f.read())
 
     def test_recording_continues_after_read_errors(self):
         error = OSError("Catastrophic failure")
